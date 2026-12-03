@@ -1,0 +1,4 @@
+# Terms the leak check should never warn about. Copy to ~/.config/field-kit.allowlist.
+# One term per line, compared without regard to case.
+build-server.local              # a placeholder host used in docs
+side-project                    # a repo you are happy to name in public

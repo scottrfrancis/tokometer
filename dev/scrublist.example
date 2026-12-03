@@ -1,0 +1,6 @@
+# Names that must never reach a public repo. Copy to ~/.config/field-kit.scrublist and
+# never commit the copy: it lists exactly what you are hiding.
+# One case-insensitive regex per line, matched as a whole word. A trailing " # note" is ignored.
+example-client                  # a client's name
+example[- ]?client[- ]?app      # its repo, with or without separators
+example-client\.com             # its domain
