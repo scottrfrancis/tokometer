@@ -19,6 +19,7 @@ $TOKOMETER_HOME/reports/morning-YYYY-MM-DD.html and prints the path.
 import os
 import sys
 import json
+import math
 import sqlite3
 import datetime as dt
 
@@ -179,7 +180,7 @@ def claude_limits(con):
               (acct, since))[0]
         return r[0], r[1]
 
-    head = "".join(f"<th>{w[0]}</th>" for w in WINDOWS)
+    head = "".join(f'<th class="r">{w[0]}</th>' for w in WINDOWS)
     trs = []
     for acct in accts:
         tds = []
@@ -304,8 +305,9 @@ def headline(con):
           <td class="r">{human(cr)}</td><td class="r">{n}</td></tr>""")
     table = f"""
       <table class="stats">
-        <thead><tr><th>harness</th><th>conf</th><th>in</th><th>out</th><th>cache</th>
-          <th>hit%</th><th>total</th><th>cost</th><th>value</th><th>credits</th><th>recs</th></tr></thead>
+        <thead><tr><th>harness</th><th>conf</th><th class="r">in</th><th class="r">out</th>
+          <th class="r">cache</th><th class="r">hit%</th><th class="r">total</th><th class="r">cost</th>
+          <th class="r">value</th><th class="r">credits</th><th class="r">recs</th></tr></thead>
         <tbody>{''.join(trs)}</tbody>
       </table>
       <p class="note" style="margin:-14px 2px 18px">{VALUE_NOTE}</p>"""
@@ -342,7 +344,8 @@ def accounts(con):
       <h2 style="font-size:15px;margin:18px 0 8px">Accounts</h2>
       <table class="stats">
         <thead><tr><th>account (org)</th><th>login</th><th>plan</th>
-          <th>total</th><th>cost</th><th>value</th><th>recs</th></tr></thead>
+          <th class="r">total</th><th class="r">cost</th><th class="r">value</th>
+          <th class="r">recs</th></tr></thead>
         <tbody>{''.join(trs)}</tbody>
       </table>{repo_accounts(con)}"""
 
@@ -363,7 +366,7 @@ def repo_accounts(con):
         cell = by_repo.setdefault(repo, {})
         cell[org] = cell.get(org, 0) + (tot or 0)
     orgs.sort(key=lambda o: (o == "(unattributed)", o))
-    head = "".join(f"<th>{o}</th>" for o in orgs)
+    head = "".join(f'<th class="r">{o}</th>' for o in orgs)
     trs = []
     for repo in sorted(by_repo, key=lambda r: -sum(by_repo[r].values())):
         cells = by_repo[repo]
@@ -376,7 +379,7 @@ def repo_accounts(con):
       <h2 style="font-size:15px;margin:18px 0 8px">Repos &times; accounts
         <span class="sub" style="font-weight:400">(IP-isolation check; "multi" = touched by &gt;1 account)</span></h2>
       <table class="stats">
-        <thead><tr><th>repo</th>{head}<th></th></tr></thead>
+        <thead><tr><th>repo</th>{head}<th class="r"></th></tr></thead>
         <tbody>{''.join(trs)}</tbody>
       </table>"""
 
@@ -402,6 +405,9 @@ def svg_hbar(title, data, note=""):
     return f'<h3>{title}</h3>{"".join(parts)}{n}'
 
 
+VBAR_MIN_WIDTH = 660   # a month of days or 24 hours fits; fewer bars leave space at the right
+
+
 def svg_vbar(title, data, note="", highlight_peak=True):
     """data: list of (label, value, color?). Returns inner chart content."""
     if not data:
@@ -411,8 +417,13 @@ def svg_vbar(title, data, note="", highlight_peak=True):
     n = len(data)
     plot_h, top, bot, gap = 150, 14, 38, 6
     bw = max(8, min(48, int(640 / n) - gap))
-    W = n * (bw + gap) + 30
+    # Never narrower than a full chart, so a few bars keep the scale of many.
+    W = max(n * (bw + gap) + 30, VBAR_MIN_WIDTH)
     H = plot_h + top + bot
+    # Axis text is 9 units tall, about 5.4 wide a character. Label every k-th bar,
+    # k the fewest bars whose width fits the longest label.
+    label_w = 5.4 * max(len(str(item[0])) for item in data) + 4
+    every = max(1, math.ceil(label_w / (bw + gap)))
     parts = [f'<svg viewBox="0 0 {W} {H}" width="100%" preserveAspectRatio="xMinYMin meet">']
     for idx, item in enumerate(data):
         label, val = item[0], item[1]
@@ -423,7 +434,8 @@ def svg_vbar(title, data, note="", highlight_peak=True):
         bh = max(1, plot_h * val / peak)
         y = top + (plot_h - bh)
         parts.append(f'<rect x="{x}" y="{y:.1f}" width="{bw}" height="{bh:.1f}" rx="2" fill="{col}"/>')
-        parts.append(f'<text x="{x+bw/2}" y="{H-bot+14}" text-anchor="middle" class="svg-ax">{label}</text>')
+        if idx % every == 0:
+            parts.append(f'<text x="{x+bw/2}" y="{H-bot+14}" text-anchor="middle" class="svg-ax">{label}</text>')
         if val and (val == peak or n <= 16):
             parts.append(f'<text x="{x+bw/2}" y="{y-3:.1f}" text-anchor="middle" class="svg-tip">{human(val)}</text>')
     parts.append("</svg>")
@@ -504,8 +516,8 @@ def models_table(con, limit=12):
       <h2 style="font-size:15px;margin:4px 0 8px">Value by model
         <span class="sub" style="font-weight:400">(API list price, MTD)</span></h2>
       <table class="stats">
-        <thead><tr><th>model</th><th>harness</th><th>out</th><th>total</th>
-          <th>value</th><th>share</th></tr></thead>
+        <thead><tr><th>model</th><th>harness</th><th class="r">out</th><th class="r">total</th>
+          <th class="r">value</th><th class="r">share</th></tr></thead>
         <tbody>{''.join(trs)}</tbody>
       </table>"""
 
@@ -757,7 +769,7 @@ def build_productivity(con):
         trs.append(f'<tr><td>{dot}{h}</td><td class="r">{t["commits"]}</td><td class="r">{t["loc"]:,}</td></tr>')
     attr_table = f"""
       <table class="stats" style="max-width:420px">
-        <thead><tr><th>credited harness (30-min window)</th><th>commits</th><th>LOC added</th></tr></thead>
+        <thead><tr><th>credited harness (30-min window)</th><th class="r">commits</th><th class="r">LOC added</th></tr></thead>
         <tbody>{''.join(trs) or '<tr><td colspan=3 class="empty">no commits in window</td></tr>'}</tbody>
       </table>"""
 
@@ -793,6 +805,7 @@ table.stats{width:100%;border-collapse:collapse;font-size:13px;margin-bottom:22p
 table.stats th{color:var(--mut);font-weight:500;text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}
 table.stats td{padding:6px 8px;border-bottom:1px solid var(--line)}
 table.stats td.r{text-align:right;font-variant-numeric:tabular-nums}
+table.stats th.r{text-align:right}
 .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:7px}
 .b-ok{color:#51cf66}.b-est{color:#ffa94d}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}

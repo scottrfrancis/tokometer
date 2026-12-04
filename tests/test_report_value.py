@@ -51,7 +51,7 @@ def test_headline_has_a_value_column_per_harness(tmp_tokometer):
     html = rh.headline(con)
     con.close()
 
-    assert "<th>value</th>" in html
+    assert '<th class="r">value</th>' in html
     assert "$20.00" in _row(html, "claude-code · Personal")
     assert "$10.00" in _row(html, "claude-code · Client")
     assert "—" in _row(html, "omp · Local")
@@ -70,7 +70,7 @@ def test_accounts_table_values_each_plan(tmp_tokometer):
     html = rh.accounts(con)
     con.close()
 
-    assert "<th>value</th>" in html
+    assert '<th class="r">value</th>' in html
     assert "$20.00" in _row(html, "Personal")
     assert "$10.00" in _row(html, "Client")
     assert "—" in _row(html, "Local")

@@ -258,17 +258,22 @@ class Report:
             f'<td class="r">{rh.money(m.value_period)}</td>'
             f"<td>{htmllib.escape('; '.join(m.flags))}</td></tr>" for m in machines)
         return ('<table class="stats"><thead><tr><th>machine</th><th>last activity</th>'
-                "<th>last heard from</th><th>build</th><th>tokens yesterday</th>"
-                f"<th>value yesterday</th><th>value ({self.label})</th><th>flags</th>"
+                '<th>last heard from</th><th>build</th><th class="r">tokens yesterday</th>'
+                f'<th class="r">value yesterday</th><th class="r">value ({self.label})</th>'
+                "<th>flags</th>"
                 f"</tr></thead><tbody>{trs}</tbody></table>")
 
     def html(self) -> str:
         machines = self.machines()
-        flags = [f"{m.host}: {f}" for m in machines for f in m.flags]
-        flags_html = ("" if not flags else
-                      '<div style="background:#fff4e5;border:1px solid #f59f00;border-radius:6px;'
-                      'padding:8px 12px;margin:10px 0">'
-                      + "<br>".join(htmllib.escape(f) for f in flags) + "</div>")
+        hosts_by_flag: dict[str, list[str]] = {}
+        for m in machines:
+            for f in m.flags:
+                hosts_by_flag.setdefault(f, []).append(m.host)
+        flags_html = ("" if not hosts_by_flag else
+                      '<div class="advisory flags">'
+                      + "<br>".join(htmllib.escape(f"{', '.join(hosts)}: {f}")
+                                    for f, hosts in hosts_by_flag.items())
+                      + "</div>")
         # report_html keeps its period in module globals; put them back after.
         saved = (rh.PERIOD_START, rh.PERIOD_END, rh.IS_MONTH, rh.PERIOD_LABEL)
         rh.set_window(self.start, self.label)
