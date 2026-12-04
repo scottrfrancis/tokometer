@@ -72,6 +72,7 @@ When does the work actually happen? Peak days and peak hours, at a glance.
 | **OMP** | self-hosted / any | session transcripts; self-hosted providers grouped as `Local` | exact, per-message |
 | **OpenClaw** | self-hosted / any | agent event store (`openclaw-agent.sqlite`, read-only) | exact, per-call |
 | **Open WebUI** | self-hosted / any | `webui.db` chat messages, through `docker exec` when it runs in a container | exact, per-reply |
+| **LiteLLM proxy** | its upstreams | the proxy's spend log (Postgres), through `docker exec`, with its cost per call | exact, per-call |
 | **Droid** (Factory) | factory | session sidecars | exact, per-session |
 | **GitHub Copilot CLI** | github | session event logs | estimate (output-only) |
 | **Cursor** | cursor | dashboard scrape via Playwright *(optional)* | estimate |
@@ -126,7 +127,7 @@ The scheduled `daily.sh` harvests, rolls over the month, regenerates the HTML re
 ```sh
 # Which harnesses to harvest + show. Drop the ones you don't use: they leave the report
 # entirely (table, charts, advisories all follow this list).
-# Available: opencode omp openclaw openwebui droid copilot claude_code git_metrics gh_metrics cursor
+# Available: opencode omp openclaw openwebui litellm droid copilot claude_code git_metrics gh_metrics cursor
 export TOKOMETER_HARNESSES="opencode omp claude_code git_metrics gh_metrics"
 
 # Repos live here, scanned recursively (so nested <root>/<group>/<repo> layouts are covered).
@@ -144,7 +145,20 @@ export TOKOMETER_GIT_DEPTH="4"
 # Open WebUI: the container to query (docker exec), or a local webui.db.
 # export TOKOMETER_OPENWEBUI_CONTAINER="open-webui"
 # export TOKOMETER_OPENWEBUI_DB="$HOME/open-webui/webui.db"
+# LiteLLM proxy: its Postgres container. Calls billed to an API key keep the proxy's cost as
+# spend; name the harness after the proxy's client when it has only one.
+# export TOKOMETER_LITELLM_CONTAINER="litellm-db-1"
+# export TOKOMETER_LITELLM_HARNESS="my-agent-app"
+# A monthly Anthropic API credit: the report shows this cycle's API spend against it.
+# export TOKOMETER_API_CREDIT_USD="200"
+# export TOKOMETER_API_CREDIT_RENEWS="18"     # day of the month it renews
 ```
+
+Calls billed to an API key are real money. The report counts them, provider `anthropic` with
+subscription `api`, from the day the credit last renewed, whatever period the rest of the page
+covers. It shows what the cycle has spent, what is left, yesterday's spend, the spend by key, and
+whether the last seven days' pace runs the credit out before it renews. The cost is the proxy's,
+at the prices in its config, so keep those at list price; the provider's invoice is the final word.
 
 With a `flightplan.env` present, `daily.sh` also pushes to Beaufort straight after the harvest, and
 every pushed usage row names the build `install.sh` recorded in `~/.tokometer/VERSION`.
@@ -197,6 +211,8 @@ FLEET_PG_HOST=…  FLEET_PG_PORT=…  FLEET_PG_DB=…  FLEET_PG_USER=…  FLEET_
 FLEET_SINCE=2026-11-28                      # the count starts here; month to date after that
 FLEET_HOSTS="studio bladerunner14 dev …"    # machines to flag when they go quiet
 FLEET_PYTHON=…                              # an interpreter with psycopg2
+TOKOMETER_API_CREDIT_USD=200                # optional: API spend against a monthly credit
+TOKOMETER_API_CREDIT_RENEWS=18
 # a Mac that opens the page: ~/.tokometer/fleet.env
 FLEET_HUB=hub.local
 ```

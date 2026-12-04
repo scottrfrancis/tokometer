@@ -36,3 +36,16 @@ def test_openclaw_and_openwebui_collectors_run_when_enabled(tmp_path):
 
     for h in ("openclaw", "openwebui"):
         assert f"{h} ran" in out and f"{h} ok" in out, out
+
+
+def test_the_litellm_collector_runs_when_enabled(tmp_path):
+    home = tmp_path / "tokometer_home"
+    (home / "collectors").mkdir(parents=True)
+    (home / "collectors" / "litellm.py").write_text("print('litellm ran')\n")
+    env = {"HOME": str(tmp_path), "TOKOMETER_HOME": str(home),
+           "TOKOMETER_HARNESSES": "litellm", "PATH": os.environ["PATH"]}
+
+    out = subprocess.run(["bash", str(REPO_ROOT / "harvest.sh")], env=env,
+                         capture_output=True, text=True, timeout=60).stdout
+
+    assert "litellm ran" in out and "litellm ok" in out, out
