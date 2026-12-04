@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Refuse a push that would carry private names into this public repository.
+# Enable once per clone:   git config core.hooksPath .githooks
+# The check and its lists are described in dev/leak_check.py.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# --record: a gray warns on the push that first carries it, then waits for promotion.
+python3 "$here/../dev/leak_check.py" --record --push "$1"
+
+# The field kit's entity scanner, when installed, adds name-shaped words to the
+# graylist review. It only advises, so it never stops the push.
+if command -v entity-advisory.py >/dev/null 2>&1; then
+  entity-advisory.py || true
+fi

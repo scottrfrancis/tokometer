@@ -43,7 +43,7 @@ morning report lists any price that moved more than 20% and any Claude model the
 
 ## Check that you're using the right account on the right repo
 
-<img src="docs/screenshots/accounts.png" alt="Per-account flow into repositories" width="820">
+<img src="docs/screenshots/accounts.png" alt="Accounts table and the repo-by-account matrix, flagging a repo used under two accounts" width="820">
 
 Usage flows **account → repo**, and a companion repo×account matrix flags any repository touched under more
 than one account — your IP-isolation gut check. If a client's code lit up under your personal seat, you'll see it.
@@ -229,6 +229,35 @@ details are in **[DESIGN.md](DESIGN.md)**.
 - Local counts are as good as what each tool writes: Copilot is output-only and Cursor is dashboard-scraped
   (both estimates); everything else is exact. The report labels which is which.
 - Tested on macOS; Linux works for harvest/report (you supply the cron entry).
+
+## Contributing
+
+This repository is public, and the work it measures usually is not. A pre-push hook keeps
+the two apart. Enable it once per clone:
+
+```sh
+git config core.hooksPath .githooks
+```
+
+`dev/leak_check.py` then reads every commit a push would send: messages, added lines and
+file names. It refuses the push for a name on your scrublist, an email address outside the
+reserved `example` domains, or a private key or token. Names your own ledger knows (orgs,
+repos, session-log projects), LAN hostnames and private IPs get a warning, once each, so you
+can add them to the scrublist or the allowlist.
+
+The lists are `~/.config/field-kit.scrublist`, `.allowlist` and `.graylist`, overridden by
+`FIELD_KIT_SCRUBLIST`, `FIELD_KIT_ALLOWLIST` and `FIELD_KIT_GRAYLIST`. Each holds one
+case-insensitive regex per line, matched as a whole word. They name what they hide, so they
+stay on your machine; `dev/*.example` shows the format. A line containing `public-ok` is a
+reviewed exception. To check a PR body or any other file the same way:
+
+```sh
+python3 dev/leak_check.py --files pr-body.md
+```
+
+The pictures in `docs/screenshots/` are rendered from a synthetic ledger
+(`dev/demo_ledger.py`). Remake them with `python3 dev/screenshots.py`, which needs Chrome,
+instead of capturing a real report.
 
 ## License
 

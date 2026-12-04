@@ -20,11 +20,11 @@ from report_html import repo_of
 # --- repo_label: given a repo ROOT path, return the leaf dir name ------------
 
 def test_repo_label_windows_mixed_separators():
-    assert repo_label(r"C:\Users\scott/workspace\Catalyst-RCM") == "Catalyst-RCM"
+    assert repo_label(r"C:\Users\scott/workspace\Acme-App") == "Acme-App"
 
 
 def test_repo_label_windows_all_backslashes():
-    assert repo_label(r"C:\Users\scott\workspace\brightsign-engagement") == "brightsign-engagement"
+    assert repo_label(r"C:\Users\scott\workspace\acme-engagement") == "acme-engagement"
 
 
 def test_repo_label_posix_under_workspace():
@@ -38,7 +38,7 @@ def test_repo_label_no_workspace_falls_back_to_leaf():
 # --- repo_of: given a (possibly deep) working dir, map it back to the repo ---
 
 def test_repo_of_deep_windows_cwd_anchors_on_workspace():
-    assert repo_of(r"C:\Users\scott/workspace\Catalyst-RCM\src\app") == "Catalyst-RCM"
+    assert repo_of(r"C:\Users\scott/workspace\Acme-App\src\app") == "Acme-App"
 
 
 def test_repo_of_deep_posix_cwd_anchors_on_workspace():

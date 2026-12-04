@@ -35,3 +35,9 @@ venv/
 
 # macOS
 .DS_Store
+
+# leak-check lists name what they hide (see README "Contributing"); keep them out of git
+*.scrublist
+*.allowlist
+*.graylist
+field-kit.*

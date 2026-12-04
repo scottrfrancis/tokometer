@@ -83,7 +83,7 @@ def test_iter_finds_nested_repo_session_logs(tmp_path):
     """Repos nested two levels deep (e.g. group/subrepo/session-logs) must be
     discovered, not just direct children of repo_root."""
     repos = tmp_path / "ws"
-    nested = repos / "Catalyst-RCM" / "Dashboard"
+    nested = repos / "Acme-App" / "Dashboard"
     (nested / "session-logs").mkdir(parents=True)
     (nested / "session-logs" / "2026-06-13-1000-x.md").write_text("y")
     paths = list(sl.iter_session_log_paths(home=tmp_path / "nohome", repo_root=repos))
