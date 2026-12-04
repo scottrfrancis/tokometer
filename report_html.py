@@ -22,6 +22,7 @@ import json
 import math
 import sqlite3
 import datetime as dt
+import html as htmllib
 
 from lib import pricing
 
@@ -266,6 +267,102 @@ def price_advisory(today=None):
 
 
 # ------------------------------------------------------------------- headline stats
+# ------------------------------------------------------------------------ API credit
+# Calls billed to an Anthropic API key cost real money, drawn from a monthly credit.
+API_SPEND = "provider = 'anthropic' AND subscription = 'api'"
+PACE_DAYS = 7
+
+
+def _renewal(year: int, month: int, day: int) -> dt.date:
+    """The renewal date in a month: `day`, or the month's last day if it is shorter."""
+    last = (dt.date(year + month // 12, month % 12 + 1, 1) - dt.timedelta(days=1)).day
+    return dt.date(year, month, min(day, last))
+
+
+def credit_cycle(today: dt.date, renew_day: int) -> tuple[dt.date, dt.date]:
+    """(the cycle's first day, the day it renews) for the cycle that holds today."""
+    start = _renewal(today.year, today.month, renew_day)
+    if start > today:
+        y, m = (today.year, today.month - 1) if today.month > 1 else (today.year - 1, 12)
+        start = _renewal(y, m, renew_day)
+    y, m = (start.year, start.month + 1) if start.month < 12 else (start.year + 1, 1)
+    return start, _renewal(y, m, renew_day)
+
+
+def api_credit_config() -> tuple[float, int] | None:
+    """(monthly credit in dollars, renewal day) from the environment, or None if unset.
+
+    Raises ValueError naming the setting when a value is not usable."""
+    raw = os.environ.get("TOKOMETER_API_CREDIT_USD", "").strip()
+    if not raw:
+        return None
+    try:
+        credit = float(raw)
+    except ValueError:
+        raise ValueError(f"TOKOMETER_API_CREDIT_USD={raw!r} is not a dollar amount") from None
+    day_raw = os.environ.get("TOKOMETER_API_CREDIT_RENEWS", "1").strip()
+    if not day_raw.isdigit() or not 1 <= int(day_raw) <= 31:
+        raise ValueError(f"TOKOMETER_API_CREDIT_RENEWS={day_raw!r} is not a day of the month (1-31)")
+    return credit, int(day_raw)
+
+
+def _api_spend(con, first: dt.date, before: dt.date) -> float:
+    (v,) = q(con, f"""SELECT COALESCE(SUM(cost_usd), 0) FROM usage WHERE {API_SPEND}
+        AND date(ts,'localtime') >= ? AND date(ts,'localtime') < ?""",
+             (first.isoformat(), before.isoformat()))[0]
+    return v
+
+
+def api_credit(con, today: dt.date | None = None) -> str:
+    """API spend in this credit cycle against the credit, with the pace to the renewal."""
+    try:
+        cfg = api_credit_config()
+    except ValueError as e:
+        return f'<div class="advisory">{htmllib.escape(str(e))}; the API credit is not shown.</div>'
+    if cfg is None:
+        return ""
+    credit, day = cfg
+    today = today or dt.date.today()
+    start, renews = credit_cycle(today, day)
+    tomorrow = today + dt.timedelta(days=1)
+    spent = _api_spend(con, start, tomorrow)
+    yesterday = _api_spend(con, today - dt.timedelta(days=1), today)
+    pace = _api_spend(con, today - dt.timedelta(days=PACE_DAYS), today) / PACE_DAYS
+    left = credit - spent
+    credit_txt = f"${credit:,.0f}" if credit == int(credit) else f"${credit:,.2f}"
+    balance = (f'<div class="card"><div class="num">${left:,.2f}</div>'
+               f'<div class="lbl">left of {credit_txt}</div></div>' if left >= 0 else
+               f'<div class="card" style="border-color:#ffa94d"><div class="num">${-left:,.2f}</div>'
+               f'<div class="lbl">over the {credit_txt} credit</div></div>')
+    keys = q(con, f"""SELECT COALESCE(NULLIF(account,''), harness), SUM(cost_usd) FROM usage
+        WHERE {API_SPEND} AND date(ts,'localtime') >= ? AND date(ts,'localtime') < ?
+        GROUP BY 1 HAVING SUM(cost_usd) > 0 ORDER BY 2 DESC""",
+             (start.isoformat(), tomorrow.isoformat()))
+    notes = []
+    if keys:
+        notes.append("By key: " + " &middot; ".join(
+            f"{htmllib.escape(k)} ${v:,.2f}" for k, v in keys) + ".")
+    days_left = (renews - today).days
+    if pace <= 0:
+        notes.append(f"Nothing spent in the last {PACE_DAYS} days.")
+    elif left > 0:
+        lead = f"Last {PACE_DAYS} days: ${pace:,.2f} a day. At that pace the credit "
+        if pace * days_left > left:
+            runout = today + dt.timedelta(days=int(left // pace))
+            notes.append(lead + f"runs out about {runout:%b %-d}.")
+        else:
+            notes.append(lead + f"lasts to the renewal, with about ${left - pace * days_left:,.0f} left.")
+    note = f'<p class="note" style="margin:-8px 2px 18px">{" ".join(notes)}</p>' if notes else ""
+    return f"""
+      <h2 style="font-size:15px;margin:18px 0 8px">Anthropic API credit</h2>
+      <div class="cards">
+        <div class="card"><div class="num">${spent:,.2f}</div><div class="lbl">spent since {start:%b %-d}</div></div>
+        {balance}
+        <div class="card"><div class="num">${yesterday:,.2f}</div><div class="lbl">spent yesterday</div></div>
+        <div class="card"><div class="num">{renews:%b %-d}</div><div class="lbl">renews</div></div>
+      </div>{note}"""
+
+
 def headline(con):
     rows = q(con, f"""
         SELECT {HKEY} hk, MAX(confidence) conf,
@@ -839,6 +936,7 @@ def build(con):
 <h1>{title}</h1>
 <p class="sub">{sub}</p>
 {top}
+{api_credit(con) if not IS_MONTH else ''}
 {claude_limits(con)}
 <h2 style="font-size:15px;margin:18px 0 8px">Headline</h2>
 {headline(con)}
@@ -867,6 +965,7 @@ def build_fleet(con, machines_html, flags_html=""):
 <p class="sub">{sub}</p>
 {flags_html}
 {price_advisory()}
+{api_credit(con)}
 {claude_limits(con)}
 <h2 style="font-size:15px;margin:18px 0 8px">Headline</h2>
 {headline(con)}

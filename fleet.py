@@ -299,6 +299,19 @@ class Report:
         return paths
 
 
+def fetch_start(today: dt.date, start: dt.date) -> dt.date:
+    """The first day to fetch: the period's start, the week claude_limits looks back over,
+    or the API credit cycle's start (report_html.api_credit), whichever is earliest."""
+    first = min(start, today - dt.timedelta(days=FETCH_DAYS_BEFORE))
+    try:
+        cfg = rh.api_credit_config()
+    except ValueError:
+        cfg = None      # the page reports the bad setting
+    if cfg:
+        first = min(first, rh.credit_cycle(today, cfg[1])[0])
+    return first
+
+
 # ---- Postgres (only on the hub)
 
 def fetch(from_day: dt.date) -> tuple[list[dict], dict[str, dt.datetime]]:
@@ -336,7 +349,7 @@ def main() -> int:
         hub_build = None
     now = dt.datetime.now().astimezone()
     start = Report.period_start(now.date(), since)
-    records, last_seen = fetch(min(start, now.date() - dt.timedelta(days=FETCH_DAYS_BEFORE)))
+    records, last_seen = fetch(fetch_start(now.date(), start))
     report = Report(load(records), expected=expected, since=since, now=now,
                     hub_build=hub_build, last_seen=last_seen)
     paths = report.write(home / "reports")
