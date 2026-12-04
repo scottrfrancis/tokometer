@@ -125,6 +125,15 @@ def test_at_the_last_weeks_pace_the_credit_runs_out_before_the_renewal(con):
     assert "runs out about Dec 9" in html
 
 
+def test_the_pace_counts_today_so_spend_that_started_today_is_not_nothing(con):
+    _spend(con, "2026-12-04", 21)                      # $3 a day over the last 7 days
+
+    html = rh.api_credit(con, today=TODAY)
+
+    assert "$3.00 a day" in html
+    assert "Nothing spent" not in html
+
+
 def test_at_a_slow_pace_the_credit_lasts_to_the_renewal(con):
     _spend(con, "2026-11-20", 100)
     _spend(con, "2026-12-03", 7)                       # $1 a day, 14 days to go, $93 left

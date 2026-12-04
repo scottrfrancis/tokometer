@@ -327,7 +327,8 @@ def api_credit(con, today: dt.date | None = None) -> str:
     tomorrow = today + dt.timedelta(days=1)
     spent = _api_spend(con, start, tomorrow)
     yesterday = _api_spend(con, today - dt.timedelta(days=1), today)
-    pace = _api_spend(con, today - dt.timedelta(days=PACE_DAYS), today) / PACE_DAYS
+    # the last PACE_DAYS days, today so far included
+    pace = _api_spend(con, tomorrow - dt.timedelta(days=PACE_DAYS), tomorrow) / PACE_DAYS
     left = credit - spent
     credit_txt = f"${credit:,.0f}" if credit == int(credit) else f"${credit:,.2f}"
     balance = (f'<div class="card"><div class="num">${left:,.2f}</div>'
