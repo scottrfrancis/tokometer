@@ -261,8 +261,8 @@ def test_provider_base_urls_from_models_yml():
     ("http://dev-ai.local:8000/v1", True),
     ("http://studio:8080/v1", True),
     ("http://192.168.1.20:8000/v1", True),
-    ("http://100.84.248.28:8080/v1", True),        # Tailscale CGNAT range
-    ("http://bladerunner14.tail787a.ts.net:8080", True),
+    ("http://100.64.0.10:8080/v1", True),          # Tailscale CGNAT range
+    ("http://laptop.example-tailnet.ts.net:8080", True),
     ("https://openrouter.ai/api/v1", False),
     ("https://api.anthropic.com", False),
 ])
