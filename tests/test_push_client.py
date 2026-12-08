@@ -397,6 +397,20 @@ def test_usage_row_meta_omits_unknown_values(mock_ingest, tmp_tokometer):
 
     assert pushed["provider"] == "anthropic"
     assert "subscription" not in pushed["meta"] and "org" not in pushed["meta"]
+    assert "machine" not in pushed["meta"]
+
+
+def test_a_row_for_another_machine_names_it_in_meta_and_keeps_the_pushers_host(
+        mock_ingest, tmp_tokometer, monkeypatch):
+    """A collector can record work another machine did (a remote agent seat). Beaufort's
+    host stays the machine that pushed, which is what its sync state and every other
+    consumer expect; the fleet report reads meta.machine to count the work where it ran."""
+    monkeypatch.setenv("TOKOMETER_HOST", "hub")
+    pushed = _push_one_usage_row(mock_ingest, tmp_tokometer, provider="llama.cpp",
+                                 machine="laptop")
+
+    assert pushed["host"] == "hub"
+    assert pushed["meta"]["machine"] == "laptop"
 
 
 def test_usage_row_meta_names_the_installed_build(mock_ingest, tmp_tokometer):

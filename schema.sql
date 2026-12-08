@@ -26,7 +26,8 @@ CREATE TABLE IF NOT EXISTS usage (
   cwd           TEXT,                     -- working directory for repo attribution (NULL = unknown)
   account       TEXT,                     -- authenticated identity (e.g. email/login) the harness used; NULL = unknown
   subscription  TEXT,                     -- plan tier consumed: max|pro|team|enterprise|api|free (provider-native; NULL = unknown)
-  org           TEXT                      -- friendly org/account grouping label for reports (e.g. Personal|Employer|Client); NULL = unknown
+  org           TEXT,                     -- friendly org/account grouping label for reports (e.g. Personal|Employer|Client); NULL = unknown
+  machine       TEXT                      -- the machine that did the work when another one recorded it (a remote agent seat); NULL = this one
 );
 CREATE INDEX IF NOT EXISTS idx_usage_ts       ON usage(ts);
 CREATE INDEX IF NOT EXISTS idx_usage_harness  ON usage(harness);

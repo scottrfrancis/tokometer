@@ -217,3 +217,58 @@ def test_recent_rows_that_name_no_build_are_flagged():
     (dev,) = r.machines()
 
     assert dev.flags == ["build unknown, hub runs 0d06d72"]
+
+
+# ---- work one machine records for another (a remote agent seat)
+
+LAPTOP_BUILD = "91e2806"
+
+
+def _for_laptop(arrived):
+    """dev's collector recorded a call the laptop's model served; dev pushed it."""
+    return rec("dev", YDAY, harness="agent-factory", provider="llama.cpp",
+               model="qwen3.6-35b-a3b-mtp", i=M, org="Local", sub="self-hosted",
+               arrived=arrived, machine="bladerunner14")
+
+
+def _machines(rows, last_seen=None):
+    r = fleet.Report(fleet.load(rows), expected=EXPECTED, since=dt.date(2026, 11, 28),
+                     now=NOW, hub_build=HUB_BUILD, last_seen=last_seen or {})
+    return {m.host: m for m in r.machines()}
+
+
+def test_work_pushed_for_another_machine_counts_where_it_ran():
+    at = dt.datetime(2026, 12, 3, 0, 30).astimezone()
+    by_host = _machines([_for_laptop(at), heartbeat("dev", at),
+                         heartbeat("bladerunner14", at, build=HUB_BUILD)])
+
+    assert by_host["bladerunner14"].tokens_yesterday == M
+    assert by_host["bladerunner14"].last_activity == YDAY
+    assert by_host["dev"].tokens_yesterday == 0
+
+
+def test_rows_pushed_for_a_machine_do_not_say_it_was_heard_from():
+    """The laptop roams. dev pushing its seats' calls must not hide that the laptop itself
+    has gone quiet, nor flag a build the laptop never reported."""
+    at = dt.datetime(2026, 12, 3, 0, 30).astimezone()
+    by_host = _machines([_for_laptop(at), heartbeat("dev", at)],
+                        last_seen={"bladerunner14": dt.datetime(2026, 11, 20, 8, 0).astimezone()})
+
+    assert by_host["bladerunner14"].flags == ["no data since Nov 20"]
+
+
+def test_rows_pushed_for_a_machine_do_not_give_it_the_pushers_build():
+    own = dt.datetime(2026, 12, 3, 0, 30).astimezone()
+    by_host = _machines([heartbeat("bladerunner14", own, build=LAPTOP_BUILD),
+                         _for_laptop(own + dt.timedelta(minutes=30)), heartbeat("dev", own)])
+
+    assert by_host["bladerunner14"].build == LAPTOP_BUILD
+    assert by_host["bladerunner14"].flags == [f"build {LAPTOP_BUILD}, hub runs {HUB_BUILD}"]
+
+
+def test_the_machine_that_pushed_is_heard_from_by_those_rows():
+    at = dt.datetime(2026, 12, 3, 0, 30).astimezone()
+    by_host = _machines([_for_laptop(at), heartbeat("bladerunner14", at)])
+
+    assert by_host["dev"].last_seen == at
+    assert by_host["dev"].flags == []

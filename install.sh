@@ -88,6 +88,9 @@ ledger_sql \
   "ALTER TABLE usage ADD COLUMN org TEXT;" 2>/dev/null \
   && echo "migrated: added usage.org" || true
 ledger_sql \
+  "ALTER TABLE usage ADD COLUMN machine TEXT;" 2>/dev/null \
+  && echo "migrated: added usage.machine" || true
+ledger_sql \
   "CREATE INDEX IF NOT EXISTS idx_usage_account ON usage(account);" 2>/dev/null || true
 ledger_sql \
   "CREATE INDEX IF NOT EXISTS idx_usage_org ON usage(org);" 2>/dev/null || true

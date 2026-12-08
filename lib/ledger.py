@@ -16,7 +16,7 @@ USAGE_COLS = (
     "uid", "ts", "harness", "provider", "model", "session_id", "request_id",
     "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens",
     "reasoning_tokens", "credits", "cost_usd", "source", "confidence", "raw_ref",
-    "cwd", "account", "subscription", "org",
+    "cwd", "account", "subscription", "org", "machine",
 )
 
 

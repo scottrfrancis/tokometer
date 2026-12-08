@@ -49,3 +49,16 @@ def test_the_litellm_collector_runs_when_enabled(tmp_path):
                          capture_output=True, text=True, timeout=60).stdout
 
     assert "litellm ran" in out and "litellm ok" in out, out
+
+
+def test_the_agent_factory_collector_runs_when_enabled(tmp_path):
+    home = tmp_path / "tokometer_home"
+    (home / "collectors").mkdir(parents=True)
+    (home / "collectors" / "agent_factory.py").write_text("print('agent_factory ran')\n")
+    env = {"HOME": str(tmp_path), "TOKOMETER_HOME": str(home),
+           "TOKOMETER_HARNESSES": "agent_factory", "PATH": os.environ["PATH"]}
+
+    out = subprocess.run(["bash", str(REPO_ROOT / "harvest.sh")], env=env,
+                         capture_output=True, text=True, timeout=60).stdout
+
+    assert "agent_factory ran" in out and "agent_factory ok" in out, out

@@ -73,6 +73,7 @@ When does the work actually happen? Peak days and peak hours, at a glance.
 | **OpenClaw** | self-hosted / any | agent event store (`openclaw-agent.sqlite`, read-only) | exact, per-call |
 | **Open WebUI** | self-hosted / any | `webui.db` chat messages, through `docker exec` when it runs in a container | exact, per-reply |
 | **LiteLLM proxy** | its upstreams | the proxy's spend log (Postgres), through `docker exec`, with its cost per call | exact, per-call |
+| **agent-factory** seats on another machine | that machine's model server | the event stream the factory's controller recorded for each seat, counted under the machine that ran it | exact, per-call |
 | **Droid** (Factory) | factory | session sidecars | exact, per-session |
 | **GitHub Copilot CLI** | github | session event logs | estimate (output-only) |
 | **Cursor** | cursor | dashboard scrape via Playwright *(optional)* | estimate |
@@ -127,7 +128,7 @@ The scheduled `daily.sh` harvests, rolls over the month, regenerates the HTML re
 ```sh
 # Which harnesses to harvest + show. Drop the ones you don't use: they leave the report
 # entirely (table, charts, advisories all follow this list).
-# Available: opencode omp openclaw openwebui litellm droid copilot claude_code git_metrics gh_metrics cursor
+# Available: opencode omp openclaw openwebui litellm agent_factory droid copilot claude_code git_metrics gh_metrics cursor
 export TOKOMETER_HARNESSES="opencode omp claude_code git_metrics gh_metrics"
 
 # Repos live here, scanned recursively (so nested <root>/<group>/<repo> layouts are covered).
@@ -149,6 +150,12 @@ export TOKOMETER_GIT_DEPTH="4"
 # spend; name the harness after the proxy's client when it has only one.
 # export TOKOMETER_LITELLM_CONTAINER="litellm-db-1"
 # export TOKOMETER_LITELLM_HARNESS="my-agent-app"
+# agent-factory: its controller's records directory. A seat it runs on another machine calls
+# that machine's model server directly, so no proxy logs it; its recorded stream does. Name the
+# machine as it pushes, and the server behind any model the seat reaches through a relay.
+# export TOKOMETER_AF_RECORDS="$HOME/factory/records"
+# export TOKOMETER_AF_MACHINES="lab=laptop"
+# export TOKOMETER_AF_MODEL_PROVIDERS="workhorse=dev-ai"
 # A monthly Anthropic API credit: the report shows this cycle's API spend against it.
 # export TOKOMETER_API_CREDIT_USD="200"
 # export TOKOMETER_API_CREDIT_RENEWS="18"     # day of the month it renews
@@ -204,6 +211,11 @@ build from the hub. Every push run also sends one zero-token heartbeat row per m
 machine still counts as heard from; the fleet report keeps heartbeat rows out of every total. On a Mac,
 `fleet_open.sh` (LaunchAgent `ai.tokometer.fleet-open`, 05:05) copies the hub's page over ssh and opens it,
 and falls back to the Mac's own report with a banner when today's page is not there.
+
+One machine can record work another did: dev's agent-factory collector counts the calls of a seat it ran
+on a laptop. Those rows travel with `meta.machine` and count under the laptop in the Machines table and
+the totals. The laptop's last-heard and build still come only from what it pushes itself, so a laptop
+that has gone quiet is flagged even while dev keeps pushing its seats' calls.
 
 ```sh
 # hub: ~/.tokometer/fleet.env (plain KEY=VALUE, mode 600)
