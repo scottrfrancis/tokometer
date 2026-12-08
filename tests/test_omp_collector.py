@@ -126,6 +126,23 @@ def test_assistant_turn_becomes_one_row(tmp_tokometer, omp_home):
     assert (r["session_id"], r["cwd"]) == (SID, "/Volumes/workspace/repo")
 
 
+def test_a_subagent_transcript_one_folder_down_is_counted(tmp_tokometer, omp_home):
+    # A subagent writes <session>/<name>.jsonl beside its parent's transcript,
+    # under its own session id.
+    parent = _session(omp_home, [_turn("p1", "omlx", "coder", _usage(100, 10))])
+    sub = parent.with_suffix("") / "check-studio.jsonl"
+    sub.parent.mkdir()
+    head = {"type": "session", "version": 3, "id": "SUB", "cwd": "/Volumes/workspace/repo",
+            "timestamp": "2026-11-23T19:30:00.000Z", "parentSession": str(parent)}
+    sub.write_text("\n".join(json.dumps(o) for o in
+                              [head, _turn("s1", "omlx", "coder", _usage(50, 7))]) + "\n")
+
+    assert omp.harvest() == 2
+
+    assert {(r["uid"], r["output_tokens"]) for r in _rows(tmp_tokometer)} == {
+        ("omp:SUB:s1", 7), (f"omp:{SID}:p1", 10)}
+
+
 def test_side_calls_are_counted(tmp_tokometer, omp_home):
     _session(omp_home, [
         _turn("t1", "omlx", "Qwen3.8-Flash-Next-oQ4e-mtp", _usage(100, 10)),
