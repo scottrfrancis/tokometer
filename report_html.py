@@ -25,7 +25,7 @@ import datetime as dt
 import html as htmllib
 
 from lib import pricing
-from lib.projects import Projects
+from lib.projects import Projects, harness_projects
 
 TOKOMETER_HOME = os.path.expanduser(os.environ.get("TOKOMETER_HOME", "~/.tokometer"))
 DB_PATH = os.path.join(TOKOMETER_HOME, "ledger.db")
@@ -675,9 +675,10 @@ def productivity_flows(con):
         day = cw_day.setdefault(hour[:10], {})
         day[repo] = day.get(repo, 0) + hits
 
-    rows = q(con, f"""SELECT {HKEY} hk, model, cwd, SUM(output_tokens)
+    rows = q(con, f"""SELECT {HKEY} hk, harness, model, cwd, SUM(output_tokens)
                       FROM usage {where()} AND harness != 'cursor'
-                      GROUP BY hk, model, cwd""")
+                      GROUP BY hk, harness, model, cwd""")
+    owners = harness_projects()
     cur_rows = q(con, f"""SELECT strftime('%Y-%m-%dT%H', ts, 'localtime') hr,
                                  model, SUM(output_tokens)
                           FROM usage WHERE harness = 'cursor' AND {pred('ts')}
@@ -703,12 +704,18 @@ def productivity_flows(con):
                 add(2, repo, cat, h, share)
                 cat_tokens[cat] += share
 
-    for h, model, cwd, out in rows:
+    for h, harness, model, cwd, out in rows:
         if not out:
             continue
         m = short_model(model)
         repo = projects.of(cwd)
         add(0, h, m, h, out)
+        if repo is None and harness in owners:
+            # work for a project that wrote none of its commits (agent seats, mail)
+            add(1, m, owners[harness], h, out)
+            add(2, owners[harness], "overhead", h, out)
+            cat_tokens["overhead"] += out
+            continue
         if repo is None:
             add(1, m, "(no repo)", h, out)
             add(2, "(no repo)", "unattributed", h, out)

@@ -107,6 +107,27 @@ def test_an_api_call_is_spend_at_the_proxys_cost(proxy, tmp_tokometer):
     assert row["ts"] == "2026-12-04T23:08:30Z"
 
 
+def test_api_calls_carry_the_organization_that_owns_the_key(proxy, tmp_tokometer, monkeypatch):
+    # The proxy's key is one Console organization's; without it the fleet shows
+    # the calls as a harness with no organization beside the local seats.
+    monkeypatch.setenv("TOKOMETER_LITELLM_ORG", "Personal")
+    proxy["logged"] = [ANTHROPIC_CALL]
+
+    litellm.harvest()
+
+    (row,) = _rows(tmp_tokometer)
+    assert row["org"] == "Personal"
+
+
+def test_api_calls_have_no_organization_until_one_is_named(proxy, tmp_tokometer):
+    proxy["logged"] = [ANTHROPIC_CALL]
+
+    litellm.harvest()
+
+    (row,) = _rows(tmp_tokometer)
+    assert row["org"] is None
+
+
 def test_cache_reads_and_writes_are_split_out_of_the_prompt(proxy, tmp_tokometer):
     proxy["logged"] = [ANTHROPIC_CALL]
 

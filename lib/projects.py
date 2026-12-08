@@ -14,6 +14,7 @@ stdlib only.
 
 from __future__ import annotations
 
+import os
 import re
 import sqlite3
 from typing import Iterable
@@ -32,6 +33,22 @@ def repo_of(cwd: str | None) -> str | None:
         if i + 1 < len(parts):
             return parts[i + 1]
     return parts[-1] if parts else None
+
+
+def harness_projects() -> dict[str, str]:
+    """{harness: project} from TOKOMETER_HARNESS_PROJECTS, for harnesses whose
+    rows name no folder ("agent-factory=agent-factory openclaw=beaufort").
+
+    Their work belongs to that project but wrote none of its commits, so the
+    Sankey counts it there as overhead.
+    """
+    out = {}
+    for pair in os.environ.get("TOKOMETER_HARNESS_PROJECTS", "").replace(",", " ").split():
+        harness, sep, project = pair.partition("=")
+        if not sep or not harness or not project:
+            raise ValueError(f"TOKOMETER_HARNESS_PROJECTS entry {pair!r} is not harness=project")
+        out[harness] = project
+    return out
 
 
 def project_key(folder: str) -> str:

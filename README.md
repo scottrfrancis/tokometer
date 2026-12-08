@@ -154,12 +154,18 @@ export TOKOMETER_GIT_DEPTH="4"
 # spend; name the harness after the proxy's client when it has only one.
 # export TOKOMETER_LITELLM_CONTAINER="litellm-db-1"
 # export TOKOMETER_LITELLM_HARNESS="my-agent-app"
+# The Accounts table's name for the organization that owns the proxy's API key.
+# export TOKOMETER_LITELLM_ORG="Personal"
 # agent-factory: its controller's records directory. A seat it runs on another machine calls
 # that machine's model server directly, so no proxy logs it; its recorded stream does. Name the
 # machine as it pushes, and the server behind any model the seat reaches through a relay.
 # export TOKOMETER_AF_RECORDS="$HOME/factory/records"
 # export TOKOMETER_AF_MACHINES="lab=laptop"
 # export TOKOMETER_AF_MODEL_PROVIDERS="workhorse=dev-ai"
+# Harnesses whose rows name no folder, and the project their work belongs to. The Sankey counts
+# it under that project as overhead, since it wrote none of the project's commits. On the hub,
+# set it in fleet.env.
+# export TOKOMETER_HARNESS_PROJECTS="my-agent-app=my-agent-app mail-bot=assistant"
 # A monthly Anthropic API credit: the report shows this cycle's API spend against it.
 # export TOKOMETER_API_CREDIT_USD="200"
 # export TOKOMETER_API_CREDIT_RENEWS="18"     # day of the month it renews

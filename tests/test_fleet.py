@@ -357,6 +357,35 @@ def test_worktrees_and_scratchpads_count_under_their_parent_project():
     assert nodes == {"acme-app": "4.5K"}, nodes
 
 
+def _output_nodes(html: str) -> dict[str, str]:
+    import re
+    return dict(re.findall(r'<text x="[0-9.]+" [^>]*text-anchor="end" class="sk-lab">'
+                           r'([^<]+) \(([^)]+)\)</text>', html))
+
+
+def test_a_harness_with_no_folder_counts_under_its_project_as_overhead(monkeypatch):
+    # OpenClaw's mail work names no folder and writes no commits: it belongs to
+    # its project, but none of that project's code, docs or tests.
+    monkeypatch.setenv("TOKOMETER_HARNESS_PROJECTS", "openclaw=acme-bot")
+    rows = [_at(rec("studio", YDAY, o=1000), "/Users/someone/workspace/acme-bot"),
+            _at(rec("hasami", YDAY, harness="openclaw", provider="dev-ai", model="workhorse",
+                    o=500, org="Local", sub="self-hosted"), None)]
+    con = fleet.load(rows, commits=[commit("a1", YDAY, repo="acme-bot", code=(90, 10))])
+
+    html = _report(con).html()
+
+    assert _repo_nodes(html) == {"acme-bot": "1.5K"}
+    assert _output_nodes(html) == {"overhead": "500", "code": "1.0K"}
+
+
+def test_a_folder_names_the_project_even_for_a_mapped_harness(monkeypatch):
+    monkeypatch.setenv("TOKOMETER_HARNESS_PROJECTS", "openclaw=acme-bot")
+    rows = [_at(rec("hasami", YDAY, harness="openclaw", o=500), "/Users/someone/workspace/acme-app")]
+    con = fleet.load(rows, commits=[commit("a1", YDAY, code=(90, 10))])
+
+    assert _repo_nodes(_report(con).html()) == {"acme-app": "500"}
+
+
 def test_the_page_counts_merged_prs_in_the_period():
     con = fleet.load([rec("studio", YDAY, o=10)],
                      prs=[pr(50, YDAY), pr(51, YDAY, repo="acme/acme-api"),
