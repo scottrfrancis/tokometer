@@ -1,0 +1,254 @@
+"""collectors/agent_factory.py counts the model calls of agent-factory seats run on another machine.
+
+agent-factory's controller seats each rig in a throwaway container. Most rigs reach their model
+through a LiteLLM proxy, whose spend log collectors/litellm.py reads. A rig with a `host` in the
+factory's rigs.toml runs on that machine instead, against a model server beside it (the
+factory's ADR-0014), so no proxy sees its calls and its container keeps no transcript: its
+harness runs with --no-session. The only record is the event stream the controller saves in
+the run's records directory, <records>/<seat>/<rig>/stream.jsonl, with a remote.json beside it.
+
+Events follow a remote omp seat's stream on the factory's controller (2026-12-08): a session
+header, message_start with zero usage, message_end with the call's usage, turn_end and
+agent_end repeating the messages. Hosts, ids and counts are made up.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from collectors import agent_factory
+
+SEAT = "day-07-part-2-i1-1796681763"
+SESSION = "01a25294-0000-7000-8000-000000000001"
+T0 = 1796681826902  # epoch ms, 2026-12-07T22:17:06.902Z
+
+
+def _assistant(resp: str, ts: int, *, i: int, o: int, cr: int = 0, cw: int = 0,
+               provider: str = "llama", model: str = "qwen3.6-35b-a3b-mtp") -> dict:
+    usage = {"input": i, "output": o, "cacheRead": cr, "cacheWrite": cw,
+             "totalTokens": i + o + cr + cw,
+             "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0}}
+    return {"role": "assistant", "content": [], "api": "openai-completions",
+            "provider": provider, "model": model, "usage": usage, "stopReason": "toolUse",
+            "timestamp": ts, "responseId": resp, "duration": 19548.5, "ttft": 17622.0}
+
+
+def _call(resp: str, ts: int, **kw) -> list[dict]:
+    """The events of one model call: start, streamed updates, end, then the turn's end."""
+    end = _assistant(resp, ts, **kw)
+    start = {**end, "usage": {k: 0 for k in ("input", "output", "cacheRead", "cacheWrite",
+                                             "totalTokens")}}
+    tool_result = {"role": "toolResult", "toolCallId": f"tc-{resp}", "toolName": "read",
+                   "content": [], "isError": False, "timestamp": ts + 1}
+    return [{"type": "turn_start"},
+            {"type": "message_start", "message": start},
+            {"type": "message_update", "message": start},
+            {"type": "message_end", "message": end},
+            {"type": "tool_execution_start", "toolCallId": f"tc-{resp}", "toolName": "read"},
+            {"type": "tool_execution_end", "toolCallId": f"tc-{resp}", "toolName": "read"},
+            {"type": "message_start", "message": tool_result},
+            {"type": "message_end", "message": tool_result},
+            {"type": "turn_end", "message": end, "toolResults": [tool_result]}]
+
+
+def _stream(*calls: list[dict], session: str = SESSION) -> list[dict]:
+    head = [{"type": "session", "version": 3, "id": session,
+             "timestamp": "2026-12-07T22:16:21.616Z", "cwd": "/work"},
+            {"type": "agent_start"}]
+    events = [e for c in calls for e in c]
+    done = [e["message"] for e in events if e["type"] == "message_end"]
+    return head + events + [{"type": "agent_end", "messages": done, "isTerminal": True}]
+
+
+def _seat(records: Path, rig: str, events: list[dict], *, remote: dict | None,
+          seat: str = SEAT) -> Path:
+    d = records / seat / rig
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "stream.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
+    if remote is not None:
+        (d / "remote.json").write_text(json.dumps(remote))
+    return d / "stream.jsonl"
+
+
+REMOTE = {"container_wall_seconds": 2117.1, "dropout": None, "harness_version": "omp/19.1.1",
+          "host": "lab", "llama_image": "ghcr.io/ggml-org/llama.cpp@sha256:00",
+          "model_sha256": "00"}
+
+
+@pytest.fixture
+def records(tmp_tokometer, tmp_path, monkeypatch) -> Path:
+    root = tmp_path / "records"
+    root.mkdir()
+    monkeypatch.setenv("TOKOMETER_AF_RECORDS", str(root))
+    monkeypatch.setenv("TOKOMETER_PROVIDER_ALIASES", "llama=llama.cpp")
+    monkeypatch.delenv("TOKOMETER_AF_MODEL_PROVIDERS", raising=False)
+    monkeypatch.delenv("TOKOMETER_AF_MACHINES", raising=False)
+    monkeypatch.delenv("TOKOMETER_COLLECT_SINCE", raising=False)
+    return root
+
+
+def _rows(home: Path) -> list[dict]:
+    con = sqlite3.connect(str(home / "ledger.db"))
+    con.row_factory = sqlite3.Row
+    rows = [dict(r) for r in con.execute("SELECT * FROM usage ORDER BY ts")]
+    con.close()
+    return rows
+
+
+# ---- what counts
+
+def test_a_remote_seat_counts_each_model_call_once(records, tmp_tokometer):
+    """message_start, turn_end and agent_end repeat a call's message; only message_end counts."""
+    _seat(records, "rig-g", _stream(_call("chatcmpl-a", T0, i=5449, o=103),
+                                    _call("chatcmpl-b", T0 + 30_000, i=200, o=50, cr=5400)),
+          remote=REMOTE)
+
+    assert agent_factory.harvest() == 2
+    rows = _rows(tmp_tokometer)
+    assert [r["request_id"] for r in rows] == ["chatcmpl-a", "chatcmpl-b"]
+    assert sum(r["total_tokens"] for r in rows) == 5449 + 103 + 200 + 50 + 5400
+
+
+def test_a_seat_without_remote_json_is_left_to_the_proxy_log(records, tmp_tokometer):
+    """A rig on the controller's own machine calls through the proxy, which the LiteLLM
+    collector counts. Reading its stream as well would count every call twice."""
+    _seat(records, "rig-b", _stream(_call("msg-local", T0, i=100, o=10)), remote=None)
+
+    assert agent_factory.harvest() == 0
+    assert _rows(tmp_tokometer) == []
+
+
+def test_a_call_with_no_tokens_is_not_a_row(records, tmp_tokometer):
+    _seat(records, "rig-g", _stream(_call("chatcmpl-0", T0, i=0, o=0),
+                                    _call("chatcmpl-1", T0 + 1000, i=9, o=1)), remote=REMOTE)
+
+    agent_factory.harvest()
+
+    assert [r["request_id"] for r in _rows(tmp_tokometer)] == ["chatcmpl-1"]
+
+
+# ---- the row
+
+def test_a_row_names_the_rig_the_server_and_the_machine_that_did_the_work(
+        records, tmp_tokometer, monkeypatch):
+    monkeypatch.setenv("TOKOMETER_AF_MACHINES", "lab=laptop")
+    path = _seat(records, "rig-g", _stream(_call("chatcmpl-a", T0, i=5449, o=103, cr=7, cw=3)),
+                 remote=REMOTE)
+
+    agent_factory.harvest()
+
+    (row,) = _rows(tmp_tokometer)
+    assert {k: row[k] for k in (
+        "uid", "ts", "harness", "provider", "model", "session_id", "request_id",
+        "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens",
+        "reasoning_tokens", "cost_usd", "source", "confidence", "raw_ref", "cwd",
+        "account", "subscription", "org", "machine")} == {
+        "uid": f"agent-factory:{SESSION}:chatcmpl-a",
+        "ts": "2026-12-07T22:17:06Z",
+        "harness": "agent-factory",
+        "provider": "llama.cpp",
+        "model": "qwen3.6-35b-a3b-mtp",
+        "session_id": SESSION,
+        "request_id": "chatcmpl-a",
+        "input_tokens": 5449, "output_tokens": 103,
+        "cache_read_tokens": 7, "cache_write_tokens": 3,
+        "reasoning_tokens": 0,
+        "cost_usd": 0.0,
+        "source": "remote-stream",
+        "confidence": "exact",
+        "raw_ref": f"{path}#chatcmpl-a",
+        "cwd": None,
+        "account": "rig-g",
+        "subscription": "self-hosted",
+        "org": "Local",
+        "machine": "laptop",
+    }
+
+
+def test_the_machine_is_the_host_remote_json_names_when_no_alias_renames_it(
+        records, tmp_tokometer):
+    _seat(records, "rig-g", _stream(_call("chatcmpl-a", T0, i=1, o=1)), remote=REMOTE)
+
+    agent_factory.harvest()
+
+    assert [r["machine"] for r in _rows(tmp_tokometer)] == ["lab"]
+
+
+@pytest.mark.parametrize("provider, model, model_map, expected", [
+    # The laptop's own llama.cpp: the provider alias names the server.
+    ("llama", "qwen3.6-35b-a3b-mtp", "workhorse=dev-ai", "llama.cpp"),
+    # The same endpoint relayed to another machine's vLLM: the model names the server.
+    ("llama", "workhorse", "workhorse=dev-ai", "dev-ai"),
+    # Nothing configured for this provider: it keeps the stream's name.
+    ("relay", "other-model", "", "relay"),
+])
+def test_the_server_comes_from_the_model_first_then_the_provider(
+        records, tmp_tokometer, monkeypatch, provider, model, model_map, expected):
+    """A rig's endpoint name ("llama") says how the rig reached a model, not which server
+    answered: the factory has pointed that endpoint at a relay to another machine's vLLM."""
+    monkeypatch.setenv("TOKOMETER_AF_MODEL_PROVIDERS", model_map)
+    _seat(records, "rig-g", _stream(_call("chatcmpl-a", T0, i=1, o=1, provider=provider,
+                                          model=model)), remote=REMOTE)
+
+    agent_factory.harvest()
+
+    assert [r["provider"] for r in _rows(tmp_tokometer)] == [expected]
+
+
+# ---- reading again
+
+def test_a_second_harvest_adds_nothing_and_a_grown_stream_adds_only_its_new_calls(
+        records, tmp_tokometer):
+    first = _call("chatcmpl-a", T0, i=10, o=1)
+    path = _seat(records, "rig-g", _stream(first), remote=REMOTE)
+    assert agent_factory.harvest() == 1
+    assert agent_factory.harvest() == 0
+
+    _seat(records, "rig-g", _stream(first, _call("chatcmpl-b", T0 + 5000, i=20, o=2)),
+          remote=REMOTE)
+    st = path.stat()
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+
+    assert agent_factory.harvest() == 1
+    assert [r["request_id"] for r in _rows(tmp_tokometer)] == ["chatcmpl-a", "chatcmpl-b"]
+
+
+# ---- saying so
+
+def test_a_remote_stream_with_events_but_no_usage_it_can_read_is_named(
+        records, tmp_tokometer, capsys):
+    """A remote Claude Code seat streams `assistant` events, which this collector does not
+    read yet: its calls must not vanish without a word."""
+    claude = [{"type": "system", "subtype": "init"},
+              {"type": "assistant", "message": {"id": "m1", "content": [],
+                                                "usage": {"input_tokens": 10,
+                                                          "output_tokens": 2}}},
+              {"type": "result", "subtype": "success"}]
+    path = _seat(records, "rig-g", claude, remote=REMOTE)
+
+    assert agent_factory.harvest() == 0
+    assert str(path) in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("events", [
+    [],                                             # the seat failed before the model was up
+    _stream(_call("chatcmpl-a", T0, i=1, o=1)),     # an ordinary omp stream
+])
+def test_an_empty_or_readable_stream_raises_no_warning(records, tmp_tokometer, capsys, events):
+    path = _seat(records, "rig-g", events, remote=REMOTE)
+
+    agent_factory.harvest()
+
+    assert str(path) not in capsys.readouterr().err
+
+
+def test_without_a_records_directory_the_collector_skips(tmp_tokometer, monkeypatch, capsys):
+    monkeypatch.delenv("TOKOMETER_AF_RECORDS", raising=False)
+
+    assert agent_factory.harvest() == 0
+    assert "TOKOMETER_AF_RECORDS" in capsys.readouterr().err

@@ -86,7 +86,7 @@ KIND_TABLES: dict[str, tuple[str, str, tuple[str, ...]]] = {
          "cwd", "input_tokens", "output_tokens", "cache_read_tokens",
          "cache_write_tokens", "cost_usd",
          "subscription", "org", "reasoning_tokens", "credits",
-         "source", "confidence"),
+         "source", "confidence", "machine"),
     ),
     "session_log": (
         "session_log_raw", "session-logs",
@@ -131,10 +131,11 @@ COLUMN_REMAPS: dict[str, dict[str, str]] = {
 }
 
 # Columns with no bronze.* counterpart, shipped in the row's `meta` JSON
-# instead. NULLs are left out.
+# instead. NULLs are left out. `machine` names the machine that did the work
+# when another one recorded it; the row's host stays the machine that pushed.
 META_COLUMNS: dict[str, tuple[str, ...]] = {
     "tokometer_usage": ("subscription", "org", "reasoning_tokens", "credits",
-                        "source", "confidence"),
+                        "source", "confidence", "machine"),
 }
 
 

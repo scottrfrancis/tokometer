@@ -55,14 +55,14 @@ CREATE TABLE usage (
     (input_tokens+output_tokens+cache_read_tokens+cache_write_tokens+reasoning_tokens) STORED,
   cost_usd REAL DEFAULT 0.0, source TEXT NOT NULL, confidence TEXT NOT NULL DEFAULT 'exact',
   raw_ref TEXT, cwd TEXT, account TEXT, subscription TEXT, org TEXT,
-  host TEXT NOT NULL, arrived_at TEXT, build TEXT);
+  host TEXT NOT NULL, pushed_by TEXT NOT NULL, arrived_at TEXT, build TEXT);
 CREATE TABLE heartbeat (host TEXT NOT NULL, ts TEXT, arrived_at TEXT, build TEXT);
 """
 USAGE_INSERT = (
     "INSERT OR IGNORE INTO usage (uid, ts, harness, provider, model, session_id, input_tokens,"
     " output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, credits, cost_usd,"
-    " source, confidence, cwd, account, subscription, org, host, arrived_at, build)"
-    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+    " source, confidence, cwd, account, subscription, org, host, pushed_by, arrived_at, build)"
+    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
 
 
 def _iso(t) -> str | None:
@@ -80,7 +80,13 @@ def _when(iso: str | None) -> dt.datetime | None:
 
 
 def load(records: Iterable[dict]) -> sqlite3.Connection:
-    """Bronze rows -> an in-memory ledger: usage rows plus a heartbeat table."""
+    """Bronze rows -> an in-memory ledger: usage rows plus a heartbeat table.
+
+    A usage row's host is the machine that did the work: meta.machine when the
+    machine that pushed it recorded another's work (a remote agent seat), else
+    the pushing machine. pushed_by keeps the pushing machine, which is the one
+    heard from and the one whose build stamped the row.
+    """
     con = sqlite3.connect(":memory:")
     con.executescript(DDL)
     for r in records:
@@ -100,8 +106,8 @@ def load(records: Iterable[dict]) -> sqlite3.Connection:
             int(meta.get("reasoning_tokens") or 0), int(meta.get("credits") or 0),
             float(r.get("cost_usd") or 0), meta.get("source") or "unknown",
             meta.get("confidence") or "exact", r.get("cwd"), r.get("account"),
-            meta.get("subscription"), meta.get("org"), r["host"], _iso(r.get("arrived_at")),
-            build))
+            meta.get("subscription"), meta.get("org"), meta.get("machine") or r["host"],
+            r["host"], _iso(r.get("arrived_at")), build))
     con.commit()
     pricing.register(con)
     return con
@@ -156,13 +162,13 @@ class Report:
     # ---- per machine
 
     def _last_seen(self, host: str) -> dt.datetime | None:
-        (a,) = self._one("SELECT MAX(t) FROM (SELECT arrived_at t FROM usage WHERE host=? "
+        (a,) = self._one("SELECT MAX(t) FROM (SELECT arrived_at t FROM usage WHERE pushed_by=? "
                          "UNION ALL SELECT arrived_at FROM heartbeat WHERE host=?)", (host, host))
         seen = [x for x in (_when(a), self.db_last_seen.get(host)) if x]
         return max(seen) if seen else None
 
     def _build(self, host: str) -> str | None:
-        r = self._one("SELECT build FROM (SELECT build, arrived_at FROM usage WHERE host=? "
+        r = self._one("SELECT build FROM (SELECT build, arrived_at FROM usage WHERE pushed_by=? "
                       "UNION ALL SELECT build, arrived_at FROM heartbeat WHERE host=?) "
                       "WHERE build IS NOT NULL ORDER BY arrived_at DESC LIMIT 1", (host, host))
         return r[0] if r else None
@@ -174,6 +180,8 @@ class Report:
     def machines(self) -> list[Machine]:
         seen_hosts = {r[0] for r in self.con.execute(
             "SELECT host FROM usage UNION SELECT host FROM heartbeat")}
+        pushers = {r[0] for r in self.con.execute(
+            "SELECT pushed_by FROM usage UNION SELECT host FROM heartbeat")}
         hosts = list(self.expected) + sorted(seen_hosts - set(self.expected))
         out = []
         for h in hosts:
@@ -188,10 +196,11 @@ class Report:
                 m.flags.append("no data yet")
             elif self.now - m.last_seen > STALE_AFTER:
                 m.flags.append(f"no data since {self._since_text(m.last_seen)}")
-            # A build that differs from the hub's, or recent rows that name none
-            # (a client older than the build stamp). A machine with nothing in
-            # the window has no known build, which is not a build problem.
-            recent = h in seen_hosts
+            # A build that differs from the hub's, or recent rows it pushed that
+            # name none (a client older than the build stamp). A machine that
+            # pushed nothing in the window has no known build, which is not a
+            # build problem, even when another machine pushed work it did.
+            recent = h in pushers
             if self.hub_build and recent and m.build != self.hub_build:
                 m.flags.append(f"build {m.build or 'unknown'}, hub runs {self.hub_build}")
             out.append(m)

@@ -235,3 +235,31 @@ def test_on_the_hub_install_links_kata_tokens(tmp_path):
     link = tmp_path / "home" / ".local" / "bin" / "kata-tokens"
     assert link.is_symlink() and Path(os.readlink(link)) == tokometer_home / "kata_tokens.py"
     assert "40 4 * * *" in result.stdout, "prints the fleet.sh cron line"
+
+
+def test_reinstalling_over_an_older_ledger_adds_the_machine_column(tmp_path):
+    """Every machine reinstalls over a ledger it already has. CREATE TABLE IF NOT EXISTS
+    leaves that table as it was, so each column added since needs its own migration. The
+    fixture is a ledger as every machine had it before the machine column."""
+    import sqlite3
+    tokometer_home = tmp_path / "tokometer_home"
+    tokometer_home.mkdir()
+    con = sqlite3.connect(str(tokometer_home / "ledger.db"))
+    con.execute("CREATE TABLE usage (id INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT NOT NULL UNIQUE,"
+                " ts TEXT NOT NULL, harness TEXT NOT NULL, provider TEXT, model TEXT,"
+                " session_id TEXT, request_id TEXT, input_tokens INTEGER DEFAULT 0,"
+                " output_tokens INTEGER DEFAULT 0, cache_read_tokens INTEGER DEFAULT 0,"
+                " cache_write_tokens INTEGER DEFAULT 0, reasoning_tokens INTEGER DEFAULT 0,"
+                " cost_usd REAL DEFAULT 0.0, source TEXT NOT NULL,"
+                " confidence TEXT NOT NULL DEFAULT 'exact', raw_ref TEXT, credits INTEGER DEFAULT 0,"
+                " cwd TEXT, account TEXT, subscription TEXT, org TEXT)")
+    con.commit()
+    con.close()
+
+    result, _ = _run_install(tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    con = sqlite3.connect(str(tokometer_home / "ledger.db"))
+    cols = {r[1] for r in con.execute("PRAGMA table_info(usage)")}
+    con.close()
+    assert {"account", "subscription", "org", "machine"} <= cols, cols
