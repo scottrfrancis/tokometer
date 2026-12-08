@@ -730,18 +730,48 @@ def productivity_flows(con):
     return links, cat_tokens, loc
 
 
+SANKEY_MAX_NODES = 12   # per column; the smaller rest fold into one "N more" node
+
+
+def _node_values(links, layers):
+    """Node value per layer: outgoing for layer 0, incoming for layers 1..n.
+
+    Flow is conserved, so this avoids double-counting middle nodes.
+    """
+    nodes = [{} for _ in range(layers)]
+    for (layer, src, dst, h), v in links.items():
+        if layer == 0:
+            nodes[0][src] = nodes[0].get(src, 0) + v
+        nodes[layer + 1][dst] = nodes[layer + 1].get(dst, 0) + v
+    return nodes
+
+
+def _fold_long_tail(links, layers, limit=SANKEY_MAX_NODES):
+    """Keep each column's largest nodes and merge the rest into one "N more" node.
+
+    Every node takes a fixed gap, so a column of 70 repos (the fleet's) is all
+    gap: no node is tall enough to carry a label and the column runs off the
+    drawing. Tokens are conserved; only the names change.
+    """
+    rename = []
+    for col in _node_values(links, layers):
+        ranked = sorted(col, key=lambda n: -col[n])
+        tail = ranked[limit - 1:] if len(ranked) > limit else []
+        rename.append({n: f"{len(tail)} more" for n in tail})
+    folded = {}
+    for (layer, src, dst, h), v in links.items():
+        key = (layer, rename[layer].get(src, src), rename[layer + 1].get(dst, dst), h)
+        folded[key] = folded.get(key, 0) + v
+    return folded
+
+
 def sankey_svg(links):
     """Layered SVG Sankey; widths proportional to output tokens (conserved)."""
     if not links:
         return '<p class="empty">no attributable output-token flow yet</p>'
     LAYERS = 4
-    # node value per layer: outgoing for layer 0, incoming for layers 1..3
-    # (flow is conserved, so this avoids double-counting middle nodes)
-    nodes = [{} for _ in range(LAYERS)]
-    for (layer, src, dst, h), v in links.items():
-        if layer == 0:
-            nodes[0][src] = nodes[0].get(src, 0) + v
-        nodes[layer + 1][dst] = nodes[layer + 1].get(dst, 0) + v
+    links = _fold_long_tail(links, LAYERS)
+    nodes = _node_values(links, LAYERS)
 
     W, H = 920, 460
     pad_top, pad_bot = 24, 14

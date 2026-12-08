@@ -185,3 +185,41 @@ def test_hour_labels_are_all_drawn():
     svg = rh.svg_vbar("hourly", [(f"{h:02d}", h) for h in range(24)])
 
     assert svg.count('class="svg-ax"') == 24
+
+
+# ── Sankey: a column with many repos ──────────────────────────────────────
+
+def _sankey_with_repos(n_repos: int) -> str:
+    """One harness and model feeding n repos, the first holding a fifth of the tokens."""
+    links = {(0, "claude-code", "opus", "claude-code"): 1_000_000}
+    rest = 800_000 / (n_repos - 1)
+    for i in range(n_repos):
+        repo = "acme-app" if i == 0 else f"repo-{i:02d}"
+        val = 200_000 if i == 0 else rest
+        links[(1, "opus", repo, "claude-code")] = val
+        links[(2, repo, "code", "claude-code")] = val
+    return rh.sankey_svg(links)
+
+
+def test_a_sankey_with_seventy_repos_still_labels_the_largest_repo():
+    # The fleet's repo column has ~70 repos; a fixed gap per node left no
+    # room for any repo to be tall enough to carry a label.
+    svg = _sankey_with_repos(70)
+    assert ">acme-app (200.0K)</text>" in svg, "largest repo lost its label"
+
+
+def test_a_sankey_with_seventy_repos_stays_inside_its_drawing():
+    svg = _sankey_with_repos(70)
+    height = float(re.search(r'viewBox="0 0 \d+ (\d+)"', svg).group(1))
+    bottoms = [float(y) + float(h) for y, h in
+               re.findall(r'<rect x="[\d.]+" y="([\d.]+)" width="14" height="([\d.]+)"', svg)]
+    assert max(bottoms) <= height, f"a node runs off the bottom: {max(bottoms):.0f} > {height:.0f}"
+
+
+def test_the_small_repos_fold_into_one_node_that_keeps_their_tokens():
+    svg = _sankey_with_repos(70)
+    folded = re.search(r">(\d+) more \(", svg)
+    assert folded, "no folded node for the long tail"
+    n = int(folded.group(1))
+    # each small repo holds 800K/69 tokens; the folded node holds all of them
+    assert f">{n} more ({rh.human(n * 800_000 / 69)})</text>" in svg
