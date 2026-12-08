@@ -9,7 +9,9 @@ query never selects the messages or responses LiteLLM may also store.
 
 A proxy that holds a provider's API key bills that key for every call, so the
 row's `spend` (the proxy's cost at the prices in its config) is real money and
-goes to cost_usd, with subscription=api. A call to a local model server has no
+goes to cost_usd, with subscription=api and the organization that owns the
+key in TOKOMETER_LITELLM_ORG (as the Accounts table names it, e.g. "Personal";
+none when unset). A call to a local model server has no
 cost; it is recorded as self-hosted (org Local) under the server's name, the
 host of the call's api_base unless TOKOMETER_PROVIDER_ALIASES renames it
 ("10.0.0.9=dev-ai").
@@ -83,7 +85,8 @@ def _usage_row(rec: dict, aliases: dict[str, str], name: str) -> dict | None:
         return None
     model = (rec.get("model") or rec.get("model_group") or "").split("/", 1)[-1] or None
     if rec.get("provider") == "anthropic":
-        provider, sub, org = "anthropic", "api", None
+        provider, sub = "anthropic", "api"
+        org = os.environ.get("TOKOMETER_LITELLM_ORG", "").strip() or None
     else:
         host = urlparse(rec.get("api_base") or "").hostname or rec.get("provider")
         provider = aliases.get(host, host)
