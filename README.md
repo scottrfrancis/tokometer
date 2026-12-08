@@ -55,6 +55,10 @@ joined to your actual git commits — so you see not just *what you spent* but *
 
 <img src="docs/screenshots/productivity.png" alt="Productivity summary: code LOC, docs LOC, test LOC, PRs merged" width="820">
 
+Work in a `git worktree` counts under the repo it was added from, and so does work in a Claude Code
+session's scratchpad (`/tmp/claude-<uid>/<project>/<session>/...`), under the folder the session ran
+in. A commit that two checkouts of one repo both hold counts once.
+
 ## See your hotspots — days of the month, hours of the day
 
 <img src="docs/screenshots/hotspots.png" alt="Daily token totals and usage-by-hour-of-day charts" width="820">
@@ -220,8 +224,9 @@ that has gone quiet is flagged even while dev keeps pushing its seats' calls.
 
 The fleet Sankey splits each repo's tokens by the commits every machine pushed. Beaufort stores a commit
 or PR once, however many machines harvested it, and a commit carries its lines by file role in `meta`,
-which needs Beaufort's ingest to keep that field. Cursor's repo-by-hour table stays on each machine, so
-Cursor's tokens reach the fleet Sankey as unattributed.
+which needs Beaufort's ingest to keep that field. Each machine's daily heartbeat carries its worktrees
+and the repo each was added from, so the hub counts them the same way. Cursor's repo-by-hour table stays
+on each machine, so Cursor's tokens reach the fleet Sankey as unattributed.
 
 ```sh
 # hub: ~/.tokometer/fleet.env (plain KEY=VALUE, mode 600)

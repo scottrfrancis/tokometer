@@ -334,6 +334,29 @@ def test_the_page_draws_the_output_token_sankey_for_every_machine():
     assert '>unattributed (500)</text>' in html
 
 
+def _repo_nodes(html: str) -> dict[str, str]:
+    """Sankey repo-column labels: name -> shown token count."""
+    import re
+    return dict(re.findall(r'<text x="623.0" [^>]*>([^<]+) \(([^)]+)\)</text>', html))
+
+
+def test_worktrees_and_scratchpads_count_under_their_parent_project():
+    scratch = ("/private/tmp/claude-501/-Users-someone-workspace-acme-app/"
+               "4fcec60f-32b7-41b5-8f81-78bd3c96eaac/scratchpad/wt-b55")
+    hb = heartbeat("studio", YDAY)
+    hb["meta"]["checkouts"] = {"/Users/someone/workspace/acme-wt": "acme-app"}
+    rows = [hb,
+            _at(rec("studio", YDAY, o=3000), "/Users/someone/workspace/acme-app"),
+            _at(rec("studio", YDAY, o=1000, uid="u2"), "/Users/someone/workspace/acme-wt"),
+            _at(rec("studio", YDAY, o=500, uid="u3"), scratch)]
+    con = fleet.load(rows, commits=[commit("a1", YDAY, code=(90, 10)),
+                                    commit("b2", YDAY, repo="acme-wt", code=(30, 0))])
+
+    nodes = _repo_nodes(_report(con).html())
+
+    assert nodes == {"acme-app": "4.5K"}, nodes
+
+
 def test_the_page_counts_merged_prs_in_the_period():
     con = fleet.load([rec("studio", YDAY, o=10)],
                      prs=[pr(50, YDAY), pr(51, YDAY, repo="acme/acme-api"),

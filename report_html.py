@@ -25,6 +25,7 @@ import datetime as dt
 import html as htmllib
 
 from lib import pricing
+from lib.projects import Projects
 
 TOKOMETER_HOME = os.path.expanduser(os.environ.get("TOKOMETER_HOME", "~/.tokometer"))
 DB_PATH = os.path.join(TOKOMETER_HOME, "ledger.db")
@@ -456,9 +457,10 @@ def repo_accounts(con):
         GROUP BY cwd, org""")
     if not rows:
         return ""
+    projects = Projects.from_ledger(con)
     orgs, by_repo = [], {}
     for cwd, org, tot in rows:
-        repo = repo_of(cwd) or "(no cwd)"
+        repo = projects.of(cwd) or "(no cwd)"
         if org not in orgs:
             orgs.append(org)
         cell = by_repo.setdefault(repo, {})
@@ -626,23 +628,27 @@ CAT_COLOR = {"code": "#37b24d", "docs": "#4dabf7", "tests": "#f59f00",
              "overhead": "#5c6470", "unattributed": "#3a3f4b"}
 
 
-def repo_of(cwd):
-    """Resolve a working dir to a repo label (basename under ~/workspace)."""
-    if not cwd:
-        return None
-    # normalize Windows backslashes so mixed-separator dirs anchor on "workspace"
-    parts = [p for p in cwd.replace("\\", "/").split("/") if p]
-    if "workspace" in parts:
-        i = parts.index("workspace")
-        if i + 1 < len(parts):
-            return parts[i + 1]
-    return parts[-1] if parts else None
-
-
 def short_model(m):
     if not m:
         return "(unspecified)"
     return m.split("/")[-1][:22]
+
+
+def period_commits(con, projects):
+    """This period's commits under their project, each once: a commit recorded
+    from two checkouts of one repo (a worktree, a second clone) is one commit."""
+    rows = q(con, f"""SELECT repo, repo_path, sha, ts, code_add, code_del, docs_add, docs_del,
+                             test_add, test_del
+                      FROM commit_metric WHERE {pred('ts')} ORDER BY rowid""")
+    seen, out = set(), []
+    for repo, path, sha, ts, *lines in rows:
+        if sha in seen:
+            continue
+        seen.add(sha)
+        c = dict(zip(("code_add", "code_del", "docs_add", "docs_del", "test_add", "test_del"),
+                     (n or 0 for n in lines)))
+        out.append({"project": projects.of_commit(repo, path), "ts": ts, **c})
+    return out
 
 
 def productivity_flows(con):
@@ -652,14 +658,13 @@ def productivity_flows(con):
     Layers: 0 harness, 1 model, 2 repo, 3 output-category.
     """
     # repo -> LOC by class (MTD) decides the repo->category split
+    projects = Projects.from_ledger(con)
     loc = {}
-    for repo, code, docs, test in q(con, f"""
-            SELECT repo, SUM(code_add+code_del), SUM(docs_add+docs_del),
-                   SUM(test_add+test_del)
-            FROM commit_metric
-            WHERE {pred('ts')}
-            GROUP BY repo"""):
-        loc[repo] = {"code": code or 0, "docs": docs or 0, "tests": test or 0}
+    for c in period_commits(con, projects):
+        mix = loc.setdefault(c["project"], {"code": 0, "docs": 0, "tests": 0})
+        mix["code"] += c["code_add"] + c["code_del"]
+        mix["docs"] += c["docs_add"] + c["docs_del"]
+        mix["tests"] += c["test_add"] + c["test_del"]
 
     # Cursor's usage CSV is repo-blind; infer its repo from the local AI-code
     # tracking DB. cw[hour][repo] = activity hits; cwd_day is the same-day fallback
@@ -702,7 +707,7 @@ def productivity_flows(con):
         if not out:
             continue
         m = short_model(model)
-        repo = repo_of(cwd)
+        repo = projects.of(cwd)
         add(0, h, m, h, out)
         if repo is None:
             add(1, m, "(no repo)", h, out)
@@ -839,20 +844,19 @@ def sankey_svg(links):
 def attributed_outputs(con):
     """Credit each commit (30-min cwd window) to the harness with the most
     output tokens in that repo just before the commit. Returns summary rows."""
-    commits = q(con, f"""SELECT repo, ts, code_add+test_add+docs_add AS added,
-                        code_add, docs_add, test_add
-                        FROM commit_metric
-                        WHERE {pred('ts')}""")
+    projects = Projects.from_ledger(con)
+    commits = [(c["project"], c["ts"], c["code_add"] + c["docs_add"] + c["test_add"])
+               for c in period_commits(con, projects)]
     usage = q(con, f"""SELECT harness, cwd, ts, output_tokens
                        FROM usage {where()} AND cwd IS NOT NULL""")
     # index usage by repo
     by_repo = {}
     for h, cwd, ts, out in usage:
-        r = repo_of(cwd)
+        r = projects.of(cwd)
         if r:
             by_repo.setdefault(r, []).append((ts, h, out or 0))
     tally = {}
-    for repo, cts, added, ca, da, ta in commits:
+    for repo, cts, added in commits:
         lo = (dt.datetime.fromisoformat(cts.replace("Z", "+00:00"))
               - dt.timedelta(seconds=ATTR_WINDOW_S)).isoformat().replace("+00:00", "Z")
         best_h, best_v = "unattributed", 0

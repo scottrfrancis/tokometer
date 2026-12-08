@@ -76,3 +76,11 @@ CREATE TABLE IF NOT EXISTS cursor_repo_hour (
   PRIMARY KEY (hour, repo)
 );
 CREATE INDEX IF NOT EXISTS idx_cursor_repo_hour ON cursor_repo_hour(hour);
+
+-- A git worktree or second clone, and the project it belongs to. git_metrics
+-- records one per checkout it folds into another, so the reports (and, through
+-- the heartbeat, the fleet report) count that folder's work under the project.
+CREATE TABLE IF NOT EXISTS checkout_alias (
+  path    TEXT PRIMARY KEY,   -- the checkout's folder
+  project TEXT NOT NULL       -- the label of the checkout it belongs to
+);

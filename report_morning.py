@@ -26,6 +26,7 @@ import sqlite3
 import datetime as dt
 
 from lib import pricing
+from lib.projects import Projects
 
 TOKOMETER_HOME = os.path.expanduser(os.environ.get("TOKOMETER_HOME", "~/.tokometer"))
 DB_PATH = os.path.join(TOKOMETER_HOME, "ledger.db")
@@ -230,18 +231,6 @@ def headline(con):
     return "\n".join(L)
 
 
-def repo_of(cwd):
-    """Resolve a working dir to a repo label (segment under .../workspace)."""
-    if not cwd:
-        return "(no cwd)"
-    parts = [p for p in cwd.split("/") if p]
-    if "workspace" in parts:
-        i = parts.index("workspace")
-        if i + 1 < len(parts):
-            return parts[i + 1]
-    return parts[-1] if parts else "(no cwd)"
-
-
 def accounts(con):
     """Usage grouped by account/subscription (month-to-date).
 
@@ -287,9 +276,10 @@ def repo_accounts(con):
     if not rows:
         return ""
     # pivot: repo -> {org: tokens}
+    projects = Projects.from_ledger(con)
     orgs, by_repo = [], {}
     for cwd, org, tot in rows:
-        repo = repo_of(cwd)
+        repo = projects.of(cwd) or "(no cwd)"
         if org not in orgs:
             orgs.append(org)
         by_repo.setdefault(repo, {})

@@ -59,6 +59,7 @@ CREATE TABLE usage (
   raw_ref TEXT, cwd TEXT, account TEXT, subscription TEXT, org TEXT,
   host TEXT NOT NULL, pushed_by TEXT NOT NULL, arrived_at TEXT, build TEXT);
 CREATE TABLE heartbeat (host TEXT NOT NULL, ts TEXT, arrived_at TEXT, build TEXT);
+CREATE TABLE checkout_alias (path TEXT PRIMARY KEY, project TEXT NOT NULL);
 CREATE TABLE commit_metric (
   repo TEXT NOT NULL, repo_path TEXT, sha TEXT PRIMARY KEY, ts TEXT NOT NULL, author TEXT,
   files INTEGER DEFAULT 0, code_add INTEGER DEFAULT 0, code_del INTEGER DEFAULT 0,
@@ -115,7 +116,8 @@ def load(records: Iterable[dict], *, commits: Iterable[dict] = (),
     heard from and the one whose build stamped the row.
 
     A commit's lines by file role are in its meta; one pushed without them
-    counts none.
+    counts none. A heartbeat's meta names the machine's worktrees and the
+    project each belongs to (checkout_alias).
     """
     con = sqlite3.connect(":memory:")
     con.executescript(DDL)
@@ -133,6 +135,9 @@ def load(records: Iterable[dict], *, commits: Iterable[dict] = (),
         if meta.get("source") == "heartbeat":
             con.execute("INSERT INTO heartbeat VALUES (?,?,?,?)",
                         (r["host"], _iso(r["ts"]), _iso(r.get("arrived_at")), build))
+            # each machine's worktrees, so their work counts under the parent project
+            con.executemany("INSERT OR REPLACE INTO checkout_alias VALUES (?, ?)",
+                            (meta.get("checkouts") or {}).items())
             continue
         con.execute(USAGE_INSERT, (
             r["uid"], _iso(r["ts"]), r["harness"], r.get("provider") or meta.get("provider"),

@@ -517,6 +517,21 @@ def test_heartbeat_is_a_zero_token_row_naming_the_machine_build_and_day(
     assert set(row) <= BEAUFORT_USAGE_FIELDS
 
 
+def test_the_heartbeat_tells_the_hub_which_project_each_worktree_belongs_to(
+        mock_ingest, tmp_tokometer):
+    # The hub cannot look inside another machine's folders, so the worktree map
+    # recorded at harvest travels with the day's heartbeat.
+    con = sqlite3.connect(str(tmp_tokometer / "ledger.db"))
+    con.execute("INSERT INTO checkout_alias VALUES ('/Volumes/workspace/acme-wt', 'acme-app')")
+    con.commit()
+    con.close()
+
+    pc.send_heartbeat(ingest_url=mock_ingest.url, token="t", db_path=tmp_tokometer / "ledger.db")
+
+    ((_, body),) = mock_ingest.requests
+    assert body["rows"][0]["meta"]["checkouts"] == {"/Volumes/workspace/acme-wt": "acme-app"}
+
+
 def test_a_push_run_sends_its_heartbeat_after_the_rows(mock_ingest, tmp_tokometer):
     import subprocess
     import sys

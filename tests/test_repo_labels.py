@@ -14,7 +14,7 @@ basename.
 from __future__ import annotations
 
 from collectors.git_metrics import repo_label
-from report_html import repo_of
+from lib.projects import repo_of
 
 
 # --- repo_label: given a repo ROOT path, return the leaf dir name ------------
