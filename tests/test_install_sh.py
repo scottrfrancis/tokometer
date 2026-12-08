@@ -263,3 +263,57 @@ def test_reinstalling_over_an_older_ledger_adds_the_machine_column(tmp_path):
     cols = {r[1] for r in con.execute("PRAGMA table_info(usage)")}
     con.close()
     assert {"account", "subscription", "org", "machine"} <= cols, cols
+
+
+def test_reinstalling_over_a_ledger_from_before_the_account_columns(tmp_path):
+    """schema.sql indexes usage.account and usage.org. On a ledger from before
+    those columns, the index must come after the migration that adds them."""
+    import sqlite3
+    tokometer_home = tmp_path / "tokometer_home"
+    tokometer_home.mkdir()
+    con = sqlite3.connect(str(tokometer_home / "ledger.db"))
+    con.execute("CREATE TABLE usage (id INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT NOT NULL UNIQUE,"
+                " ts TEXT NOT NULL, harness TEXT NOT NULL, provider TEXT, model TEXT,"
+                " session_id TEXT, request_id TEXT, input_tokens INTEGER DEFAULT 0,"
+                " output_tokens INTEGER DEFAULT 0, cache_read_tokens INTEGER DEFAULT 0,"
+                " cache_write_tokens INTEGER DEFAULT 0, reasoning_tokens INTEGER DEFAULT 0,"
+                " cost_usd REAL DEFAULT 0.0, source TEXT NOT NULL,"
+                " confidence TEXT NOT NULL DEFAULT 'exact', raw_ref TEXT)")
+    con.commit()
+    con.close()
+
+    result, _ = _run_install(tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    con = sqlite3.connect(str(tokometer_home / "ledger.db"))
+    cols = {r[1] for r in con.execute("PRAGMA table_info(usage)")}
+    indexes = {r[1] for r in con.execute("PRAGMA index_list(usage)")}
+    con.close()
+    assert {"credits", "cwd", "account", "subscription", "org", "machine"} <= cols, cols
+    assert {"idx_usage_account", "idx_usage_org"} <= indexes, indexes
+
+
+def test_a_python_that_refuses_pip_gets_one_line_not_pips_error(tmp_path):
+    """Debian, Ubuntu and Homebrew Pythons refuse pip installs (PEP 668). The
+    optional Playwright step must say so in one line, not print pip's page."""
+    import shutil
+    real = shutil.which("python3")
+    stub = tmp_path / "stub_py"
+    stub.mkdir()
+    py = stub / "python3"
+    py.write_text(f"""#!/bin/sh
+case "$*" in
+  "-m pip"*) echo "error: externally-managed-environment" >&2; echo "  long advice" >&2; exit 1;;
+  "-c import playwright") exit 1;;
+esac
+exec "{real}" "$@"
+""")
+    py.chmod(0o755)
+    path = os.pathsep.join([str(stub), "/usr/bin", "/bin", "/opt/homebrew/bin", "/usr/local/bin"])
+
+    result, _ = _run_install(tmp_path, extra_env={"TOKOMETER_SKIP_PLAYWRIGHT": "0", "PATH": path})
+
+    assert result.returncode == 0, result.stderr
+    out = result.stdout + result.stderr
+    assert "externally-managed-environment" not in out, out
+    assert "playwright unavailable" in out
