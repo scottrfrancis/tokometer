@@ -533,3 +533,99 @@ def test_a_push_run_sends_its_heartbeat_after_the_rows(mock_ingest, tmp_tokomete
     usage = [b["rows"] for p, b in mock_ingest.requests if p == "/ingest/tokometer-usage"]
     assert [r["uid"] for r in usage[0]] == ["u-drain-0", "u-drain-1"]
     assert usage[-1][0]["uid"].startswith("heartbeat:studio:")
+
+
+# ─── commits and PRs: what the fleet report's Sankey needs from each machine ──
+#
+# Beaufort's CommitMetricRow and PRMetricRow (services/ingest/models.py) take
+# these fields and ignore the rest. Each machine harvests its own checkouts and
+# the same GitHub account, so two machines can hold the same commit or PR.
+BEAUFORT_COMMIT_FIELDS = {
+    "uid", "host", "schema_version", "repo", "branch", "sha", "ts", "author",
+    "loc_added", "loc_removed", "files_changed", "message", "meta",
+}
+BEAUFORT_PR_FIELDS = {
+    "uid", "host", "schema_version", "repo", "pr_number", "ts", "state", "title",
+    "author", "branch",
+}
+
+
+def _push_one(mock_ingest, tmp_tokometer, kind, table, row):
+    """Push a ledger holding just this row: each call stands for one machine."""
+    con = sqlite3.connect(str(tmp_tokometer / "ledger.db"))
+    con.execute(f"DELETE FROM {table}")
+    con.execute(f"INSERT INTO {table} ({', '.join(row)}) VALUES ({', '.join('?' for _ in row)})",
+                tuple(row.values()))
+    con.commit()
+    from push import state as ps
+    mock_ingest.response_body = {"accepted": 1, "conflicted": 0}
+    res = pc.push_kind(con, kind=kind, state=ps.load(), ingest_url=mock_ingest.url, token="t")
+    con.close()
+    assert res.error is None, res.error
+    path, body = mock_ingest.requests[-1]
+    (pushed,) = body["rows"]
+    return path, pushed
+
+
+def _commit(**cols):
+    return {"repo": "acme-app", "repo_path": "/Users/someone/workspace/acme-app",
+            "sha": "0a1b2c3d", "ts": "2026-12-07T22:17:06Z", "author": "dev@example.com",
+            "files": 6, "code_add": 120, "code_del": 30, "docs_add": 40, "docs_del": 2,
+            "test_add": 55, "test_del": 0, "is_merge": 0, **cols}
+
+
+def test_a_commit_ships_its_totals_and_its_split_by_file_role(mock_ingest, tmp_tokometer):
+    path, pushed = _push_one(mock_ingest, tmp_tokometer, "commit_metric", "commit_metric",
+                             _commit())
+
+    assert path == "/ingest/commit-metrics"
+    assert set(pushed) <= BEAUFORT_COMMIT_FIELDS, set(pushed) - BEAUFORT_COMMIT_FIELDS
+    assert (pushed["repo"], pushed["sha"], pushed["ts"], pushed["files_changed"]) == (
+        "acme-app", "0a1b2c3d", "2026-12-07T22:17:06Z", 6)
+    assert (pushed["loc_added"], pushed["loc_removed"]) == (215, 32)
+    assert pushed["meta"] == {"code_add": 120, "code_del": 30, "docs_add": 40, "docs_del": 2,
+                              "test_add": 55, "test_del": 0}
+
+
+def test_two_checkouts_of_one_commit_are_one_row_in_beaufort(mock_ingest, tmp_tokometer,
+                                                             monkeypatch):
+    """Beaufort keeps the first row for a uid, so a commit two machines both
+    harvested is counted once: its uid names the commit, not where it was seen."""
+    _, here = _push_one(mock_ingest, tmp_tokometer, "commit_metric", "commit_metric", _commit())
+    monkeypatch.setenv("TOKOMETER_HOST", "other")
+    _, there = _push_one(mock_ingest, tmp_tokometer, "commit_metric", "commit_metric",
+                         _commit(repo_path="/home/someone/src/acme-app"))
+    _, next_one = _push_one(mock_ingest, tmp_tokometer, "commit_metric", "commit_metric",
+                            _commit(sha="4e5f6a7b"))
+
+    assert here["host"] != there["host"]
+    assert here["uid"] == there["uid"]
+    assert next_one["uid"] != here["uid"]
+
+
+def _pr(**cols):
+    return {"repo": "acme/acme-app", "number": 50, "title": "feat: count remote seats",
+            "state": "merged", "created_at": "2026-12-07T20:00:00Z",
+            "merged_at": "2026-12-08T05:19:45Z", "additions": 0, "deletions": 0, **cols}
+
+
+def test_a_merged_pr_ships_with_its_merge_time(mock_ingest, tmp_tokometer):
+    path, pushed = _push_one(mock_ingest, tmp_tokometer, "pr_metric", "pr_metric", _pr())
+
+    assert path == "/ingest/pr-metrics"
+    assert set(pushed) <= BEAUFORT_PR_FIELDS, set(pushed) - BEAUFORT_PR_FIELDS
+    assert (pushed["repo"], pushed["pr_number"], pushed["state"], pushed["ts"]) == (
+        "acme/acme-app", 50, "merged", "2026-12-08T05:19:45Z")
+
+
+def test_one_pr_seen_from_two_machines_is_one_row_in_beaufort(mock_ingest, tmp_tokometer,
+                                                              monkeypatch):
+    _, here = _push_one(mock_ingest, tmp_tokometer, "pr_metric", "pr_metric", _pr())
+    monkeypatch.setenv("TOKOMETER_HOST", "other")
+    _, there = _push_one(mock_ingest, tmp_tokometer, "pr_metric", "pr_metric",
+                         _pr(title="feat: count remote seats (#50)"))
+    _, other_repo = _push_one(mock_ingest, tmp_tokometer, "pr_metric", "pr_metric",
+                              _pr(repo="acme/acme-api"))
+
+    assert here["uid"] == there["uid"]
+    assert other_repo["uid"] != here["uid"]

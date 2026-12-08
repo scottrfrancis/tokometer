@@ -186,14 +186,13 @@ def test_in_the_start_month_the_period_reads_since_the_start_date():
 
 # ---- the HTML
 
-def test_the_page_covers_every_machine_without_local_only_tables(con):
+def test_the_page_covers_every_machine(con):
     html = _report(con).html()
 
     assert "tokometer fleet report" in html
     assert '$10.19</div><div class="lbl">list value' in html, "Nov 30 is before the period"
     for host in EXPECTED:
         assert f"<td>{host}</td>" in html, host
-    assert "Productivity" not in html
 
 
 # ---- outputs
@@ -272,3 +271,75 @@ def test_the_machine_that_pushed_is_heard_from_by_those_rows():
 
     assert by_host["dev"].last_seen == at
     assert by_host["dev"].flags == []
+
+
+# ---- the Sankey: commits and PRs every machine pushed
+
+def commit(sha, ts, *, repo="acme-app", host="studio", code=(0, 0), docs=(0, 0), tests=(0, 0),
+           split=True):
+    """A bronze.commit_metric row; meta holds its lines by file role."""
+    m = {"code_add": code[0], "code_del": code[1], "docs_add": docs[0], "docs_del": docs[1],
+         "test_add": tests[0], "test_del": tests[1]}
+    return {"uid": f"commit:{sha}", "host": host, "repo": repo, "branch": None, "sha": sha,
+            "ts": ts, "author": "dev@example.com", "loc_added": code[0] + docs[0] + tests[0],
+            "loc_removed": code[1] + docs[1] + tests[1], "files_changed": 3, "message": None,
+            "meta": m if split else None, "arrived_at": ts}
+
+
+def pr(number, ts, repo="acme/acme-app", state="merged"):
+    return {"uid": f"pr:{repo}#{number}", "host": "studio", "repo": repo, "pr_number": number,
+            "ts": ts, "state": state, "title": "feat: something", "author": None,
+            "branch": None, "arrived_at": ts}
+
+
+def test_commits_from_bronze_become_ledger_commits_split_by_file_role():
+    at = dt.datetime(2026, 12, 2, 18, 0, tzinfo=dt.timezone.utc)
+    con = fleet.load([], commits=[commit("a1", at, code=(90, 10), docs=(5, 0), tests=(20, 4))])
+
+    row = con.execute("SELECT repo, sha, ts, files, code_add, code_del, docs_add, docs_del,"
+                      " test_add, test_del FROM commit_metric").fetchone()
+
+    assert row == ("acme-app", "a1", "2026-12-02T18:00:00Z", 3, 90, 10, 5, 0, 20, 4)
+
+
+def test_a_commit_pushed_without_its_split_has_no_lines_by_role():
+    con = fleet.load([], commits=[commit("a1", YDAY, code=(90, 10), split=False)])
+
+    row = con.execute("SELECT code_add, code_del, docs_add, test_add FROM commit_metric").fetchone()
+
+    assert row == (0, 0, 0, 0)
+
+
+def _at(r, cwd):
+    r["cwd"] = cwd
+    return r
+
+
+def test_the_page_draws_the_output_token_sankey_for_every_machine():
+    """Two machines worked in one repo, whose commits were all code; OpenClaw
+    on the hub worked in no repo."""
+    rows = [_at(rec("studio", YDAY, o=3000), "/Users/someone/workspace/acme-app"),
+            _at(rec("dev", YDAY, o=1000, build="4d43908"), "/home/someone/workspace/acme-app"),
+            _at(rec("hasami", YDAY, harness="openclaw", provider="dev-ai", model="workhorse",
+                    o=500, org="Local", sub="self-hosted"), None)]
+    con = fleet.load(rows, commits=[commit("a1", YDAY, code=(90, 10)),
+                                    commit("b2", YDAY, host="dev", code=(30, 0))])
+
+    html = _report(con).html()
+
+    assert "Productivity" in html
+    assert '<div class="num">130</div><div class="lbl">code LOC touched' in html
+    assert '>acme-app (4.0K)</text>' in html, "both machines' tokens reach the repo"
+    assert '>code (4.0K)</text>' in html
+    assert '>unattributed (500)</text>' in html
+
+
+def test_the_page_counts_merged_prs_in_the_period():
+    con = fleet.load([rec("studio", YDAY, o=10)],
+                     prs=[pr(50, YDAY), pr(51, YDAY, repo="acme/acme-api"),
+                          pr(52, YDAY, state="opened"),
+                          pr(49, dt.datetime(2026, 11, 30, 12, 0).astimezone())])
+
+    html = _report(con).html()
+
+    assert '<div class="num">2</div><div class="lbl">PRs merged' in html
