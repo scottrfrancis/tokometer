@@ -46,6 +46,27 @@ con.close()' "$TOKOMETER_HOME/ledger.db" "$@"
   fi
 }
 
+# additive migrations for pre-existing ledgers (ignore "duplicate column" errors, and "no such
+# table" on a fresh install). They run before schema.sql, whose indexes need these columns.
+ledger_sql \
+  "ALTER TABLE usage ADD COLUMN credits INTEGER DEFAULT 0;" 2>/dev/null \
+  && echo "migrated: added usage.credits" || true
+ledger_sql \
+  "ALTER TABLE usage ADD COLUMN cwd TEXT;" 2>/dev/null \
+  && echo "migrated: added usage.cwd" || true
+ledger_sql \
+  "ALTER TABLE usage ADD COLUMN account TEXT;" 2>/dev/null \
+  && echo "migrated: added usage.account" || true
+ledger_sql \
+  "ALTER TABLE usage ADD COLUMN subscription TEXT;" 2>/dev/null \
+  && echo "migrated: added usage.subscription" || true
+ledger_sql \
+  "ALTER TABLE usage ADD COLUMN org TEXT;" 2>/dev/null \
+  && echo "migrated: added usage.org" || true
+ledger_sql \
+  "ALTER TABLE usage ADD COLUMN machine TEXT;" 2>/dev/null \
+  && echo "migrated: added usage.machine" || true
+
 # ledger schema (idempotent)
 ledger_sql < "$SRC/schema.sql"
 
@@ -72,29 +93,6 @@ if [ -f "$SRC/flightplan.env.example" ]; then
   cp "$SRC/flightplan.env.example" "$TOKOMETER_HOME/flightplan.env.example"
 fi
 
-# additive migrations for pre-existing ledgers (ignore "duplicate column" errors)
-ledger_sql \
-  "ALTER TABLE usage ADD COLUMN credits INTEGER DEFAULT 0;" 2>/dev/null \
-  && echo "migrated: added usage.credits" || true
-ledger_sql \
-  "ALTER TABLE usage ADD COLUMN cwd TEXT;" 2>/dev/null \
-  && echo "migrated: added usage.cwd" || true
-ledger_sql \
-  "ALTER TABLE usage ADD COLUMN account TEXT;" 2>/dev/null \
-  && echo "migrated: added usage.account" || true
-ledger_sql \
-  "ALTER TABLE usage ADD COLUMN subscription TEXT;" 2>/dev/null \
-  && echo "migrated: added usage.subscription" || true
-ledger_sql \
-  "ALTER TABLE usage ADD COLUMN org TEXT;" 2>/dev/null \
-  && echo "migrated: added usage.org" || true
-ledger_sql \
-  "ALTER TABLE usage ADD COLUMN machine TEXT;" 2>/dev/null \
-  && echo "migrated: added usage.machine" || true
-ledger_sql \
-  "CREATE INDEX IF NOT EXISTS idx_usage_account ON usage(account);" 2>/dev/null || true
-ledger_sql \
-  "CREATE INDEX IF NOT EXISTS idx_usage_org ON usage(org);" 2>/dev/null || true
 
 # per-machine config (git scan root + author), auto-detected, never clobbered.
 # Edit ~/.tokometer/tokometer.env afterwards to taste; daily.sh sources it.
@@ -134,7 +132,10 @@ fi
 # or skipped install must never abort setup. Skip entirely with TOKOMETER_SKIP_PLAYWRIGHT=1.
 if [ "${TOKOMETER_SKIP_PLAYWRIGHT:-0}" != "1" ] && ! python3 -c "import playwright" 2>/dev/null; then
   echo "installing playwright (optional; for Cursor harvesting)…"
-  if python3 -m pip install --quiet playwright && python3 -m playwright install chromium; then
+  # pip's own error is a page of advice (an externally managed Python refuses
+  # every install); one line says enough for an optional step
+  if python3 -m pip install --quiet playwright >/dev/null 2>&1 \
+      && python3 -m playwright install chromium >/dev/null 2>&1; then
     echo "playwright ready"
   else
     echo "playwright unavailable -- Cursor fetch disabled (harmless unless you use Cursor)"
