@@ -57,13 +57,11 @@ SCHEMA_VERSION = 1
 
 # ─── kind -> SQLite table + endpoint path + row column mapping ───────────
 
-# Tables we know how to ship. v1 scope: the b-CLI tables (time_entry,
-# todo, note), tokometer's usage table, and session_log_raw. The other
-# tokometer collector tables (commit_metric, pr_metric, cursor_repo_hour)
-# use composite PKs (no `uid` column) AND have schema-name mismatches
-# with the bronze side -- shipping them needs either an ALTER on the
-# tokometer schema to add a uid OR a different watermark strategy. Punted
-# to v1.1; see KNOWN_LIMITATIONS at the bottom of this file.
+# Tables we know how to ship: the b-CLI tables (time_entry, todo, note),
+# tokometer's usage, commit_metric and pr_metric tables, and session_log_raw.
+# commit_metric and pr_metric have no uid column; ROW_SHAPES builds one, and
+# the bronze fields their names differ from. cursor_repo_hour is not shipped;
+# see KNOWN_LIMITATIONS at the bottom of this file.
 KIND_TABLES: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "time_entry": (
         "time_entry", "time-entries",
@@ -94,10 +92,15 @@ KIND_TABLES: dict[str, tuple[str, str, tuple[str, ...]]] = {
          "log_date", "log_time_local", "topic",
          "raw_md", "raw_md_sha256", "mtime", "size_bytes"),
     ),
-    # Deferred to v1.1: commit_metric, pr_metric, cursor_repo_hour.
-    # These tokometer tables have no uid column (composite PKs) AND have
-    # column name mismatches with the bronze side. Will need either a
-    # tokometer schema migration OR a different push strategy.
+    "commit_metric": (
+        "commit_metric", "commit-metrics",
+        ("sha", "repo", "ts", "author", "files",
+         "code_add", "code_del", "docs_add", "docs_del", "test_add", "test_del"),
+    ),
+    "pr_metric": (
+        "pr_metric", "pr-metrics",
+        ("repo", "number", "title", "state", "created_at", "merged_at"),
+    ),
 }
 
 
@@ -128,6 +131,8 @@ COLUMN_REMAPS: dict[str, dict[str, str]] = {
         "cache_read_tokens": "cache_read",
         "cache_write_tokens": "cache_write",
     },
+    "commit_metric": {"files": "files_changed"},
+    "pr_metric": {"number": "pr_number"},
 }
 
 # Columns with no bronze.* counterpart, shipped in the row's `meta` JSON
@@ -136,7 +141,36 @@ COLUMN_REMAPS: dict[str, dict[str, str]] = {
 META_COLUMNS: dict[str, tuple[str, ...]] = {
     "tokometer_usage": ("subscription", "org", "reasoning_tokens", "credits",
                         "source", "confidence", "machine"),
+    # Lines by file role: the fleet report's Sankey splits output tokens by them.
+    "commit_metric": ("code_add", "code_del", "docs_add", "docs_del", "test_add", "test_del"),
 }
+
+_COMMIT_ADDS = ("code_add", "docs_add", "test_add")
+_COMMIT_DELS = ("code_del", "docs_del", "test_del")
+
+
+def _commit_row(rec: dict) -> dict:
+    """A commit's uid names the commit alone, so the copies two machines
+    harvest of one repo are one row in Beaufort, which keeps the first."""
+    meta = rec["meta"]
+    rec["uid"] = f"commit:{rec['sha']}"
+    rec["loc_added"] = sum(meta.get(c) or 0 for c in _COMMIT_ADDS)
+    rec["loc_removed"] = sum(meta.get(c) or 0 for c in _COMMIT_DELS)
+    return rec
+
+
+def _pr_row(rec: dict) -> dict:
+    """A PR's uid names the PR alone: every machine's gh collector sees the
+    same account's PRs. Its time is when it merged."""
+    rec["uid"] = f"pr:{rec['repo']}#{rec['pr_number']}"
+    created, merged = rec.pop("created_at"), rec.pop("merged_at")
+    rec["ts"] = merged or created
+    return rec
+
+
+# Last step of turning a ledger row into a bronze row, for tables whose rows
+# need fields their columns do not hold as they are.
+ROW_SHAPES = {"commit_metric": _commit_row, "pr_metric": _pr_row}
 
 
 def _installed_build() -> str | None:
@@ -263,6 +297,7 @@ def _fetch_rows(con: sqlite3.Connection, kind: str, since_rowid: int | None,
     sqlite_table, _, cols = KIND_TABLES[kind]
     remap = COLUMN_REMAPS.get(kind, {})
     meta_cols = META_COLUMNS.get(kind, ())
+    shape = ROW_SHAPES.get(kind)
     build = _installed_build() if kind == "tokometer_usage" else None
     col_list = ", ".join(cols)
     if since_rowid is not None:
@@ -304,7 +339,7 @@ def _fetch_rows(con: sqlite3.Connection, kind: str, since_rowid: int | None,
             rec["tags"] = [t.strip() for t in rec["tags"].split(",") if t.strip()]
         elif "tags" in rec and not rec["tags"]:
             rec["tags"] = None
-        rows.append(rec)
+        rows.append(shape(rec) if shape else rec)
     return rows, max_rowid
 
 
@@ -502,10 +537,15 @@ def send_heartbeat(*, ingest_url: str | None = None, token: str | None = None,
 #    rewind. If a table ever becomes WITHOUT ROWID or starts deleting rows,
 #    revisit this.
 #
-# 2. Deferred to v1.1: commit_metric, pr_metric, cursor_repo_hour. These
-#    tokometer tables have composite PKs (no `uid` column) AND column-name
-#    mismatches with the bronze side. Shipping them needs either a tokometer
-#    schema migration to add a uid OR a different push strategy.
+# 2. commit_metric and pr_metric are rewritten for the whole month on every
+#    harvest (INSERT OR REPLACE), which gives each row a new rowid, so the run
+#    after a harvest sends the month again. Beaufort answers `conflicted` for
+#    the rows it has. It keeps a row's first version, so a later change to a
+#    commit or PR does not reach it; merged PRs and pushed commits do not change.
+#
+# 3. cursor_repo_hour is not shipped. Its hits are bronze's edits, and its
+#    local-time hour needs the machine's timezone to become hour_ts; no machine
+#    in the fleet used Cursor when commits and PRs started shipping.
 
 
 if __name__ == "__main__":

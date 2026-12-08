@@ -194,9 +194,10 @@ export TOKOMETER_CLAUDE_LIMIT_5H="..."   # also _24H, _7D, _OPUS7D
 
 ## One report for every machine
 
-Each machine with a `flightplan.env` pushes its rows to Beaufort's `bronze.tokometer_usage`. On the hub,
-`fleet.sh` (cron, 04:40, after every machine's 04:00 harvest and push) reads them back with a read-only
-role and renders the same report over all of them, plus a Machines table, into
+Each machine with a `flightplan.env` pushes its rows to Beaufort's `bronze.tokometer_usage`, and its
+commits and merged PRs to `bronze.commit_metric` and `bronze.pr_metric`. On the hub, `fleet.sh` (cron,
+04:40, after every machine's 04:00 harvest and push) reads them back with a read-only role and renders the
+same report over all of them, Sankey included, plus a Machines table, into
 `~/.tokometer/reports/fleet-<date>.html` and `fleet-latest.html`. It also writes `fleet-summary.json`,
 whose lines `kata-tokens` prints verbatim for a daily chat summary:
 
@@ -216,6 +217,11 @@ One machine can record work another did: dev's agent-factory collector counts th
 on a laptop. Those rows travel with `meta.machine` and count under the laptop in the Machines table and
 the totals. The laptop's last-heard and build still come only from what it pushes itself, so a laptop
 that has gone quiet is flagged even while dev keeps pushing its seats' calls.
+
+The fleet Sankey splits each repo's tokens by the commits every machine pushed. Beaufort stores a commit
+or PR once, however many machines harvested it, and a commit carries its lines by file role in `meta`,
+which needs Beaufort's ingest to keep that field. Cursor's repo-by-hour table stays on each machine, so
+Cursor's tokens reach the fleet Sankey as unattributed.
 
 ```sh
 # hub: ~/.tokometer/fleet.env (plain KEY=VALUE, mode 600)

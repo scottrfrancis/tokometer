@@ -955,8 +955,7 @@ def build(con):
 
 
 def build_fleet(con, machines_html, flags_html=""):
-    """The report over every machine (see fleet.py). Leaves out the sections
-    that need tables only a machine's own ledger has (commits, PRs, Cursor)."""
+    """The report over every machine (see fleet.py)."""
     now = dt.datetime.now()
     title = "tokometer fleet report"
     sub = f"{now:%A, %B %d %Y &middot; %H:%M} &middot; every machine &middot; {PERIOD_LABEL}"
@@ -980,6 +979,7 @@ def build_fleet(con, machines_html, flags_html=""):
   <div class="chart full">{chart_daily(con)}</div>
   <div class="chart full">{chart_hourly(con)}</div>
 </div>
+{build_productivity(con)}
 {accounts(con)}
 </body></html>"""
 

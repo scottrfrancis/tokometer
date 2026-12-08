@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Fleet report: the morning report over every machine, built on the hub.
 
-Every machine pushes its ledger rows to Beaufort's bronze.tokometer_usage.
+Every machine pushes its ledger rows to Beaufort's bronze.tokometer_usage,
+and its commits and merged PRs to bronze.commit_metric and bronze.pr_metric.
 fleet.py reads them back (read-only Postgres role), loads them into an
 in-memory ledger with the usual columns plus host, arrival time and build,
-renders report_html's report over all of them with a Machines table, and
-writes for Morning Kata a summary whose lines kata_tokens.py prints verbatim.
+renders report_html's report over all of them with a Machines table and the
+output-token Sankey, and writes for Morning Kata a summary whose lines
+kata_tokens.py prints verbatim.
 
 Outputs, in $TOKOMETER_HOME/reports: fleet-<date>.html, fleet-latest.html
 (the copy Studio fetches and opens) and fleet-summary.json.
@@ -57,12 +59,29 @@ CREATE TABLE usage (
   raw_ref TEXT, cwd TEXT, account TEXT, subscription TEXT, org TEXT,
   host TEXT NOT NULL, pushed_by TEXT NOT NULL, arrived_at TEXT, build TEXT);
 CREATE TABLE heartbeat (host TEXT NOT NULL, ts TEXT, arrived_at TEXT, build TEXT);
+CREATE TABLE commit_metric (
+  repo TEXT NOT NULL, repo_path TEXT, sha TEXT PRIMARY KEY, ts TEXT NOT NULL, author TEXT,
+  files INTEGER DEFAULT 0, code_add INTEGER DEFAULT 0, code_del INTEGER DEFAULT 0,
+  docs_add INTEGER DEFAULT 0, docs_del INTEGER DEFAULT 0, test_add INTEGER DEFAULT 0,
+  test_del INTEGER DEFAULT 0, is_merge INTEGER DEFAULT 0, host TEXT);
+CREATE TABLE pr_metric (
+  repo TEXT NOT NULL, number INTEGER NOT NULL, title TEXT, state TEXT, created_at TEXT,
+  merged_at TEXT, additions INTEGER DEFAULT 0, deletions INTEGER DEFAULT 0,
+  PRIMARY KEY (repo, number));
+CREATE TABLE cursor_repo_hour (hour TEXT NOT NULL, repo TEXT NOT NULL, hits INTEGER NOT NULL,
+  PRIMARY KEY (hour, repo));
 """
 USAGE_INSERT = (
     "INSERT OR IGNORE INTO usage (uid, ts, harness, provider, model, session_id, input_tokens,"
     " output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, credits, cost_usd,"
     " source, confidence, cwd, account, subscription, org, host, pushed_by, arrived_at, build)"
     " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+SPLIT = ("code_add", "code_del", "docs_add", "docs_del", "test_add", "test_del")
+COMMIT_INSERT = (
+    f"INSERT OR IGNORE INTO commit_metric (repo, sha, ts, author, files, {', '.join(SPLIT)}, host)"
+    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+PR_INSERT = ("INSERT OR IGNORE INTO pr_metric (repo, number, title, state, merged_at)"
+             " VALUES (?,?,?,?,?)")
 
 
 def _iso(t) -> str | None:
@@ -79,20 +98,37 @@ def _when(iso: str | None) -> dt.datetime | None:
     return dt.datetime.fromisoformat(iso.replace("Z", "+00:00")) if iso else None
 
 
-def load(records: Iterable[dict]) -> sqlite3.Connection:
-    """Bronze rows -> an in-memory ledger: usage rows plus a heartbeat table.
+def _json(v) -> dict:
+    if isinstance(v, str):
+        return json.loads(v)
+    return v or {}
+
+
+def load(records: Iterable[dict], *, commits: Iterable[dict] = (),
+         prs: Iterable[dict] = ()) -> sqlite3.Connection:
+    """Bronze rows -> an in-memory ledger: usage rows plus a heartbeat table,
+    and the commits and PRs the Sankey reads.
 
     A usage row's host is the machine that did the work: meta.machine when the
     machine that pushed it recorded another's work (a remote agent seat), else
     the pushing machine. pushed_by keeps the pushing machine, which is the one
     heard from and the one whose build stamped the row.
+
+    A commit's lines by file role are in its meta; one pushed without them
+    counts none.
     """
     con = sqlite3.connect(":memory:")
     con.executescript(DDL)
+    for c in commits:
+        split = _json(c.get("meta"))
+        con.execute(COMMIT_INSERT, (c["repo"], c["sha"], _iso(c["ts"]), c.get("author"),
+                                    int(c.get("files_changed") or 0),
+                                    *(int(split.get(k) or 0) for k in SPLIT), c["host"]))
+    for p in prs:
+        merged = _iso(p["ts"]) if p.get("state") == "merged" else None
+        con.execute(PR_INSERT, (p["repo"], p["pr_number"], p.get("title"), p.get("state"), merged))
     for r in records:
-        meta = r.get("meta") or {}
-        if isinstance(meta, str):
-            meta = json.loads(meta)
+        meta = _json(r.get("meta"))
         build = meta.get("tokometer_version")
         if meta.get("source") == "heartbeat":
             con.execute("INSERT INTO heartbeat VALUES (?,?,?,?)",
@@ -323,7 +359,17 @@ def fetch_start(today: dt.date, start: dt.date) -> dt.date:
 
 # ---- Postgres (only on the hub)
 
-def fetch(from_day: dt.date) -> tuple[list[dict], dict[str, dt.datetime]]:
+@dataclass
+class Bronze:
+    """What the report reads from Beaufort: rows from the first day fetched on,
+    and every host's last arrival."""
+    usage: list[dict]
+    last_seen: dict[str, dt.datetime]
+    commits: list[dict]
+    prs: list[dict]
+
+
+def fetch(from_day: dt.date) -> Bronze:
     """Bronze rows from local midnight of from_day, and every host's last arrival."""
     import psycopg2
     import psycopg2.extras
@@ -342,9 +388,15 @@ def fetch(from_day: dt.date) -> tuple[list[dict], dict[str, dt.datetime]]:
         records = [dict(r) for r in cur.fetchall()]
         cur.execute("SELECT host, MAX(arrived_at) AS seen FROM bronze.tokometer_usage GROUP BY host")
         last_seen = {r["host"]: r["seen"] for r in cur.fetchall()}
+        cur.execute("SELECT host, repo, sha, ts, author, files_changed, meta"
+                    " FROM bronze.commit_metric WHERE ts >= %s", (start,))
+        commits = [dict(r) for r in cur.fetchall()]
+        cur.execute("SELECT repo, pr_number, ts, state, title"
+                    " FROM bronze.pr_metric WHERE ts >= %s", (start,))
+        prs = [dict(r) for r in cur.fetchall()]
     finally:
         con.close()
-    return records, last_seen
+    return Bronze(records, last_seen, commits, prs)
 
 
 def main() -> int:
@@ -358,9 +410,10 @@ def main() -> int:
         hub_build = None
     now = dt.datetime.now().astimezone()
     start = Report.period_start(now.date(), since)
-    records, last_seen = fetch(fetch_start(now.date(), start))
-    report = Report(load(records), expected=expected, since=since, now=now,
-                    hub_build=hub_build, last_seen=last_seen)
+    bronze = fetch(fetch_start(now.date(), start))
+    report = Report(load(bronze.usage, commits=bronze.commits, prs=bronze.prs),
+                    expected=expected, since=since, now=now, hub_build=hub_build,
+                    last_seen=bronze.last_seen)
     paths = report.write(home / "reports")
     print(paths["html"])
     return 0
