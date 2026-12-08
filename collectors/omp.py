@@ -2,7 +2,8 @@
 """OMP harvester.
 
 Source: session transcripts at ~/.omp/agent/sessions/<cwd-slug>/<ts>_<uuid>.jsonl
-(OMP_SESSIONS_DIR overrides), one JSON record per line, opening with a
+(OMP_SESSIONS_DIR overrides), and a subagent's one folder down at
+<cwd-slug>/<ts>_<uuid>/<name>.jsonl. One JSON record per line, opening with a
 type=="session" header that carries the session id and cwd. Usage comes from
 two record types:
 
@@ -232,7 +233,9 @@ def _usage_row(o, session_id, cwd, path):
 
 def harvest():
     root = sessions_dir()
-    files = sorted(glob.glob(os.path.join(root, "*", "*.jsonl")))
+    # a session's transcript, and its subagents' transcripts one folder down
+    files = sorted(glob.glob(os.path.join(root, "*", "*.jsonl"))
+                   + glob.glob(os.path.join(root, "*", "*", "*.jsonl")))
     if not files:
         print(f"[{HARNESS}] no session files under {root}; skipping", file=sys.stderr)
         return 0
