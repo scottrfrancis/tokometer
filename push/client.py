@@ -482,19 +482,40 @@ def push_all(*, kinds: Iterable[str] | None = None,
 
 # ─── heartbeat ──────────────────────────────────────────────────────────
 
-def heartbeat_row(now: dt.datetime | None = None) -> dict:
+def _checkouts(db_path: Path | None = None) -> dict[str, str]:
+    """This machine's worktrees and second clones and the project each belongs
+    to (checkout_alias, recorded by git_metrics), or {} without a ledger."""
+    db_path = db_path or DB_PATH
+    if not db_path.exists():
+        return {}
+    con = sqlite3.connect(str(db_path), timeout=30)
+    try:
+        return dict(con.execute("SELECT path, project FROM checkout_alias"))
+    except sqlite3.OperationalError:
+        return {}
+    finally:
+        con.close()
+
+
+def heartbeat_row(now: dt.datetime | None = None,
+                  checkouts: dict[str, str] | None = None) -> dict:
     """One zero-token usage row per machine per local day.
 
     The fleet report flags a machine Beaufort has not heard from, and an idle
     machine sends no usage rows, so every push run also sends this one. Its
     uid repeats all day, so only the first run of the day stores it. The
-    fleet report keeps rows with source "heartbeat" out of every total."""
+    fleet report keeps rows with source "heartbeat" out of every total.
+
+    It also carries the machine's worktree map, because the hub cannot look
+    inside another machine's folders to see which project a worktree is of."""
     now = now or dt.datetime.now(dt.timezone.utc)
     host = _host()
     meta: dict[str, Any] = {"source": "heartbeat", "confidence": "exact"}
     build = _installed_build()
     if build:
         meta["tokometer_version"] = build
+    if checkouts:
+        meta["checkouts"] = checkouts
     return {
         "uid": f"heartbeat:{host}:{now.astimezone().date().isoformat()}",
         "host": host,
@@ -509,13 +530,14 @@ def heartbeat_row(now: dt.datetime | None = None) -> dict:
 
 
 def send_heartbeat(*, ingest_url: str | None = None, token: str | None = None,
-                   now: dt.datetime | None = None) -> dict:
+                   now: dt.datetime | None = None, db_path: Path | None = None) -> dict:
     ingest_url = ingest_url or os.environ.get("FLIGHTPLAN_INGEST_URL")
     token = token or os.environ.get("FLIGHTPLAN_INGEST_TOKEN")
     if not ingest_url or not token:
         return {"ok": False, "error": "FLIGHTPLAN_INGEST_URL and FLIGHTPLAN_INGEST_TOKEN unset"}
     _, ep_path, _ = KIND_TABLES["tokometer_usage"]
-    body = {"schema_version": SCHEMA_VERSION, "host": _host(), "rows": [heartbeat_row(now)]}
+    body = {"schema_version": SCHEMA_VERSION, "host": _host(),
+            "rows": [heartbeat_row(now, _checkouts(db_path))]}
     status, payload = _post(f"{ingest_url.rstrip('/')}/ingest/{ep_path}", token, body)
     return {"ok": status == 200, "status": status}
 

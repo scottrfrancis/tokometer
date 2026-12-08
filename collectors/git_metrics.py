@@ -20,7 +20,7 @@ identity (see repo_identity()) and every checkout in a group has its commits
 attributed to ONE canonical repo_path -- shared shas collide harmlessly on the
 (repo_path, sha) primary key (INSERT OR REPLACE), while shas unique to one
 checkout (e.g. commits made only in a worktree) are still captured. The `repo`
-label mirrors the report's repo_of() (first path segment under .../workspace,
+label mirrors lib.projects.repo_of() (first path segment under .../workspace,
 else the leaf dir), computed from the canonical path, so duplicate checkouts
 roll up into one repo_path/repo pair instead of splitting LOC across several.
 
@@ -56,7 +56,7 @@ DOC_EXT = (".md", ".rst", ".adoc", ".txt")
 
 
 def repo_label(path):
-    """Match report_html.repo_of: first segment under .../workspace, else leaf.
+    """Match lib.projects.repo_of: first segment under .../workspace, else leaf.
 
     Normalize Windows backslashes first so mixed-separator paths
     (e.g. ``C:\\Users\\me/workspace\\repo``) resolve to the leaf, not the tail.
@@ -134,6 +134,23 @@ def find_repos(root=None):
     return sorted(repos)
 
 
+def worktree_parent(path):
+    """The checkout a `git worktree add` checkout was added from, or None.
+
+    A worktree's `.git` is a file, "gitdir: <parent>/.git/worktrees/<name>".
+    A clone or a fork shares its first commit with its source but is a
+    project of its own, so it has no parent here.
+    """
+    try:
+        with open(os.path.join(path, ".git"), encoding="utf-8") as f:
+            line = f.readline().strip()
+    except (IsADirectoryError, FileNotFoundError, NotADirectoryError):
+        return None
+    gitdir = line.removeprefix("gitdir:").strip().replace("\\", "/")
+    head, sep, _ = gitdir.rpartition("/.git/worktrees/")
+    return (head or None) if sep else None
+
+
 def repo_identity(repo):
     """Stable identity for a checkout, used to group worktrees/duplicate clones
     of the same repo so their commits can be attributed to one canonical
@@ -158,12 +175,15 @@ def group_repos(repos):
     """Group discovered checkouts by stable identity (see repo_identity).
 
     Returns a list of (canonical_path, [member_paths]) tuples, one per distinct
-    identity, in first-seen order. canonical_path is the first-discovered path
-    for that identity -- every member checkout's commits get attributed to it,
-    so a worktree and its parent (or two duplicate clones) roll up into ONE
-    repo_path in commit_metric. Checkouts with no resolvable identity (empty
-    repos) are each their own singleton group. Logs every non-canonical member
-    for visibility.
+    identity, in first-seen order. canonical_path is the first-discovered MAIN
+    checkout (a `.git` directory) for that identity, else the first path --
+    every member checkout's commits get attributed to it, so a worktree and its
+    parent (or two duplicate clones) roll up into ONE repo_path in
+    commit_metric. A worktree is never canonical while its parent is present:
+    one named "af-b66" sorts before its parent "agent-factory", and taking the
+    first path re-recorded every commit under the worktree. Checkouts with no
+    resolvable identity (empty repos) are each their own singleton group. Logs
+    every non-canonical member for visibility.
     """
     order = []
     members = {}
@@ -178,7 +198,8 @@ def group_repos(repos):
     groups = []
     for key in order:
         paths = members[key]
-        canonical = paths[0]
+        mains = [p for p in paths if os.path.isdir(os.path.join(p, ".git"))]
+        canonical = (mains or paths)[0]
         for extra in paths[1:]:
             print(f"[git] {extra}: same repo as {canonical} (identity match) -- "
                   f"commits attributed to {canonical}", file=sys.stderr)
@@ -258,8 +279,14 @@ def harvest(con=None, root=None):
            f"VALUES ({','.join('?' for _ in cols)})")
     before = con.total_changes
     con.executemany(sql, [tuple(r[c] for c in cols) for r in rows])
-    con.commit()
     changed = con.total_changes - before
+    # a worktree's work belongs to the repo it was added from
+    con.execute("CREATE TABLE IF NOT EXISTS checkout_alias "
+                "(path TEXT PRIMARY KEY, project TEXT NOT NULL)")
+    con.executemany("INSERT OR REPLACE INTO checkout_alias (path, project) VALUES (?, ?)",
+                    [(p, repo_label(parent)) for p in all_repos
+                     if (parent := worktree_parent(p))])
+    con.commit()
     if owns_con:
         con.close()
     print(f"[git] {len(all_repos)} checkouts ({len(groups)} distinct repos), "

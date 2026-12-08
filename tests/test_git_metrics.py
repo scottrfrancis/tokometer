@@ -146,6 +146,20 @@ def test_group_repos_groups_worktree_with_parent(tmp_path):
     assert set(members) == {str(repo), str(wt)}
 
 
+def test_group_repos_picks_the_main_checkout_when_a_worktree_sorts_first(tmp_path):
+    # A worktree named "af-b66" sorts before its parent "agent-factory"; taking the
+    # first path found made the worktree canonical and re-recorded every commit.
+    repo = _init_repo(tmp_path / "proj")
+    _commit(repo, "a.txt", "hi", "init")
+    wt = tmp_path / "a-wt"
+    _run(["worktree", "add", "-q", "-b", "feature", str(wt)], repo)
+
+    (canonical, members), = gm.group_repos([str(wt), str(repo)])
+
+    assert canonical == str(repo)
+    assert set(members) == {str(repo), str(wt)}
+
+
 def test_group_repos_keeps_unrelated_repos_separate(tmp_path):
     repo_a = _init_repo(tmp_path / "a")
     _commit(repo_a, "a.txt", "hi", "init a")
@@ -238,3 +252,56 @@ def test_harvest_returns_zero_when_no_repos_found(tmp_tokometer, tmp_path):
     changed = gm.harvest(con=con, root=str(empty_root))
     con.close()
     assert changed == 0
+
+
+def test_harvest_records_each_worktree_under_its_parent_project(tmp_tokometer, tmp_path):
+    scan_root = tmp_path / "workspace"
+    repo = _init_repo(scan_root / "proj")
+    _commit(repo, "a.txt", "v1", "init")
+    wt = scan_root / "a-wt"
+    _run(["worktree", "add", "-q", "-b", "feature", str(wt)], repo)
+    _commit(wt, "b.txt", "v2", "feature commit")
+
+    con = _connect(tmp_tokometer)
+    gm.harvest(con=con, root=str(scan_root))
+    aliases = con.execute("SELECT path, project FROM checkout_alias").fetchall()
+    labels = {r for (r,) in con.execute("SELECT DISTINCT repo FROM commit_metric")}
+    con.close()
+
+    assert aliases == [(str(wt), "proj")]
+    assert labels == {"proj"}
+
+
+def test_a_second_clone_or_fork_is_not_recorded_as_a_worktree(tmp_tokometer, tmp_path):
+    # Clones and forks share their first commit, but they are projects of their
+    # own; only a `git worktree add` checkout belongs to another.
+    scan_root = tmp_path / "workspace"
+    scan_root.mkdir()
+    src = _init_repo(scan_root / "orig")
+    _commit(src, "a.txt", "v1", "init")
+    _clone(src, scan_root / "a-fork")
+
+    con = _connect(tmp_tokometer)
+    gm.harvest(con=con, root=str(scan_root))
+    aliases = con.execute("SELECT path, project FROM checkout_alias").fetchall()
+    con.close()
+
+    assert aliases == []
+
+
+def test_a_worktree_is_recorded_under_its_own_parent_not_an_older_copy(tmp_tokometer, tmp_path):
+    # An archived copy that sorts first must not claim the live repo's worktree.
+    scan_root = tmp_path / "workspace"
+    scan_root.mkdir()
+    live = _init_repo(scan_root / "proj")
+    _commit(live, "a.txt", "v1", "init")
+    _clone(live, scan_root / "_archive")
+    wt = scan_root / "proj-wt"
+    _run(["worktree", "add", "-q", "-b", "feature", str(wt)], live)
+
+    con = _connect(tmp_tokometer)
+    gm.harvest(con=con, root=str(scan_root))
+    aliases = con.execute("SELECT path, project FROM checkout_alias").fetchall()
+    con.close()
+
+    assert aliases == [(str(wt), "proj")]

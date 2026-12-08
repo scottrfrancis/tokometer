@@ -43,7 +43,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from report_html import repo_of  # noqa: E402  (after the path is set)
+from lib.projects import repo_of  # noqa: E402  (after the path is set)
 
 ZERO = "0" * 40
 EXCEPTION_MARK = "public-ok"
