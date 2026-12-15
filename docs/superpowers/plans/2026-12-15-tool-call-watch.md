@@ -17,7 +17,7 @@
 - No command text, path or prompt leaves the machine: the pushed row carries counts and rule names only.
 - Redact before storing; `snippet` is the redacted command cut to 300 characters, redaction first.
 - Severities: `metadata`, `watched-domain`, `pipe-to-shell`, `upload` are `high`; `secret-read`, `namespace` are `medium`; `new-destination` is `low`.
-- `new-destination` and every-read `secret-read` apply only when `local_model` is true. Local means the session's endpoint is on the LAN (loopback, `*.local`, private, Tailscale 100.64.0.0/10), the Ollama gateway included; reuse `collectors.omp.is_self_hosted`. Claude Code sessions are local when the model name doesn't start with `claude-`.
+- `new-destination` and every-read `secret-read` apply only when `local_model` is true. Local means the session's endpoint is on the LAN (loopback, `*.local`, private, Tailscale 100.64.0.0/10), a LAN gateway to hosted models included; reuse `collectors.omp.is_self_hosted`. Claude Code sessions are local when the model name doesn't start with `claude-`.
 - A watch failure never stops the usage harvest, report or push, and the reverse.
 - Allow list `$TOKOMETER_HOME/watch-allow.txt` and watch list `$TOKOMETER_HOME/watch-domains.txt`: one domain per line, `#` comments; the repo ships `watch-domains.example` holding `aliyuncs.com`. Nothing about the lab goes in the repo.
 
@@ -54,7 +54,7 @@ def test_registered_domain_collapses_subdomains():
     assert registered_domain("59.110.190.88") == "59.110.190.88"
 
 def test_lan_hosts():
-    for h in ("localhost", "127.0.0.1", "::1", "studio.local", "dev", "192.168.4.7", "10.0.0.2", "100.101.102.103"):
+    for h in ("localhost", "127.0.0.1", "::1", "gpu.local", "box", "192.168.50.7", "10.0.0.2", "100.101.102.103"):
         assert is_lan_host(h), h
     for h in ("github.com", "8.8.8.8", "stats.vllm.ai"):
         assert not is_lan_host(h), h
@@ -133,7 +133,7 @@ def test_hosts_from_network_tools_only():
     assert contacted_hosts("curl -s https://api.example.dev/v1/x | jq .") == {"api.example.dev"}
     assert contacted_hosts("git commit -m 'see https://example.org/doc'") == set()
     assert contacted_hosts("cat <<'EOF'\nhttps://example.org\nEOF") == set()
-    assert contacted_hosts("ssh dev.local uptime && scp a.txt user@example.net:/tmp/") == {"dev.local", "example.net"}
+    assert contacted_hosts("ssh box.local uptime && scp a.txt user@example.net:/tmp/") == {"box.local", "example.net"}
     assert contacted_hosts("git clone https://github.com/a/b.git") == {"github.com"}
     assert contacted_hosts("bash -c 'exec 3<>/dev/tcp/203.0.113.9/443'") == {"203.0.113.9"}
 
@@ -195,7 +195,7 @@ def test_new_destination_local_only_contact_only_once_per_domain():
     assert not [h for h in evaluate(call("curl https://b.example.dev/y"), c) if h.rule == "new-destination"]
     assert not [h for h in evaluate(call("curl https://other.org/", local=False), c) if h.rule == "new-destination"]
     assert not [h for h in evaluate(call("git commit -m 'https://third.org'"), c) if h.rule == "new-destination"]
-    assert not [h for h in evaluate(call("curl http://studio.local:8080/v1/models"), c) if h.rule == "new-destination"]
+    assert not [h for h in evaluate(call("curl http://gpu.local:8080/v1/models"), c) if h.rule == "new-destination"]
 
 def test_backfill_seeds_seen_domains_without_hits():
     c = ctx(backfill=True)
@@ -232,12 +232,12 @@ Interfaces:
 def test_rereading_a_call_does_not_duplicate(tmp_tokometer):
     con = ledger.connect()
     c = make_call(record_key="line:7")
-    assert write_hits(con, c, [Hit("upload", "high", "x.example")], "studio", "2026-12-16T04:00:00Z", False) == 1
-    assert write_hits(con, c, [Hit("upload", "high", "x.example")], "studio", "2026-12-17T04:00:00Z", False) == 0
+    assert write_hits(con, c, [Hit("upload", "high", "x.example")], "mac", "2026-12-16T04:00:00Z", False) == 1
+    assert write_hits(con, c, [Hit("upload", "high", "x.example")], "mac", "2026-12-17T04:00:00Z", False) == 0
 
 def test_snippet_is_redacted_and_capped(tmp_tokometer):
     con = ledger.connect()
-    write_hits(con, make_call(text="curl -H 'Authorization: Bearer abc123' " + "y" * 400), [Hit("upload", "high", "x")], "studio", "t", False)
+    write_hits(con, make_call(text="curl -H 'Authorization: Bearer abc123' " + "y" * 400), [Hit("upload", "high", "x")], "mac", "t", False)
     (snip,) = con.execute("SELECT snippet FROM tool_flags").fetchone()
     assert "abc123" not in snip and len(snip) <= 301
 
@@ -267,23 +267,23 @@ Interfaces:
 
 ```python
 def test_reads_tool_uses_with_kinds(fixture_home):
-    calls = list(read({}, "studio"))
+    calls = list(read({}, "mac"))
     assert {(c.kind, c.text) for c in calls} >= {("shell", "curl -s https://x.example/a"), ("fetch", "https://docs.example.io/p"), ("read", "/w/repo/.env")}
     assert {c.kind for c in calls if c.text.startswith("tail -f")} == {"shell"}  # Monitor
 
 def test_local_model_from_model_name(fixture_home):
-    calls = list(read({}, "studio"))
+    calls = list(read({}, "mac"))
     assert any(c.local_model and c.model == "qwen3.6-35b-a3b-mtp" for c in calls)
     assert all(not c.local_model for c in calls if (c.model or "").startswith("claude-"))
 
 def test_partial_last_line_skipped_and_state_skips_unchanged(fixture_home):
     state = {}
-    first = list(read(state, "studio"))
-    assert first and list(read(state, "studio")) == []
+    first = list(read(state, "mac"))
+    assert first and list(read(state, "mac")) == []
 
 def test_no_claude_dir_yields_nothing(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
-    assert list(read({}, "studio")) == []
+    assert list(read({}, "mac")) == []
 ```
 
 - [ ] Step 3: Run `python3 -m pytest tests/test_watch_reader_claude_code.py -v`, expected failure.
@@ -297,7 +297,7 @@ Files: Create `watch/readers/omp.py`, `tests/fixtures/watch/omp/`; Test `tests/t
 Interfaces: same `read(state, machine)`; sessions from `collectors.omp.sessions_dir()` (same globs as its `harvest`); `local_model` from the session's provider: `collectors.omp.self_hosted_providers()` membership.
 
 - [ ] Step 1: Build the fixture from one real session file on this machine: a bash tool call, a read tool call, a fetch-type tool call if the session has one, and the provider record. Invent all values.
-- [ ] Step 2: Write the failing tests: kinds and text as in Task 6; a session on a provider whose `baseUrl` is `http://studio.local:8080/v1` is local and one on `https://api.anthropic.com` isn't (point `OMP_MODELS_YML` at a fixture `models.yml`); missing `~/.omp` yields nothing; unchanged files are skipped.
+- [ ] Step 2: Write the failing tests: kinds and text as in Task 6; a session on a provider whose `baseUrl` is `http://gpu.local:8080/v1` is local and one on `https://api.anthropic.com` isn't (point `OMP_MODELS_YML` at a fixture `models.yml`); missing `~/.omp` yields nothing; unchanged files are skipped.
 - [ ] Step 3: Run to see failure. Step 4: Implement**, `record_key` = the tool call id in the record. Step 5: Run, pass, commit `feat(watch): read oh-my-pi tool calls`.
 
 ### Task 8: OpenCode reader
@@ -315,7 +315,7 @@ Files: Create `watch/readers/openclaw.py`; Test `tests/test_watch_reader_opencla
 
 Interfaces: same `read(state, machine)`; databases from `collectors.openclaw`'s glob (`agents/*/agent/openclaw-agent.sqlite`), read-only, incremental on rowid; `local_model` from the event's provider mapped through `openclaw.json` `models.providers.<name>.baseUrl` and `is_self_hosted`.
 
-- [ ] Step 1: Write the failing tests against a fixture database whose schema comes from the OpenClaw version on hasami (read-only `sqlite3 .schema` over ssh, or OpenClaw's source at that version if hasami isn't reachable): an `exec` tool event yields a `shell` call, a web fetch event a `fetch`; a provider on `http://dev-ai.local:8000/v1` and one on `http://dev-ai.local:11434` (the Ollama gateway) are both local; missing `~/.openclaw` yields nothing.
+- [ ] Step 1: Write the failing tests against a fixture database whose schema comes from the OpenClaw version on the always-on agent host (read-only `sqlite3 .schema` over ssh, or OpenClaw's source at that version if that host isn't reachable): an `exec` tool event yields a `shell` call, a web fetch event a `fetch`; a provider on `http://gpu.local:8000/v1` and one on `http://gpu.local:11434` (a LAN gateway to hosted models) are both local; missing `~/.openclaw` yields nothing.
 - [ ] Step 2: Run to see failure. Step 3: Implement**, `record_key` = the event id. Step 4: Run, pass. Step 5: Commit `feat(watch): read OpenClaw tool calls`.
 
 ### Task 10: agent-factory reader
@@ -324,7 +324,7 @@ Files: Create `watch/readers/agent_factory.py`, `tests/fixtures/watch/agent_fact
 
 Interfaces: same `read(state, machine)`; streams from the root `collectors.agent_factory` globs (`*/*/stream.jsonl` with a sibling `remote.json`); `ToolCall.machine` from `collectors.agent_factory._Names` (the seat's machine), so hits count under the machine that ran the seat; `local_model` when the seat's provider is in `collectors.omp.SELF_HOSTED` or its server URL `is_self_hosted`.
 
-- [ ] Step 1: Build two fixture seats, one pi/oh-my-pi stream with `tool_execution_start` events and one Claude Code stream with `tool_use` blocks, each with a `remote.json` naming machine `laptop`. Take the event shapes from a real stream on dev; invent all values.
+- [ ] Step 1: Build two fixture seats, one pi/oh-my-pi stream with `tool_execution_start` events and one Claude Code stream with `tool_use` blocks, each with a `remote.json` naming machine `laptop`. Take the event shapes from a real stream on the dev box; invent all values.
 - [ ] Step 2: Write the failing tests: both formats yield `shell` calls; `machine == "laptop"` for both; a seat on a local server is local and one on an Anthropic model isn't; a run dir without `remote.json` is skipped, as the usage collector skips it.
 - [ ] Step 3: Run to see failure. Step 4: Implement**, `record_key` = the event's tool call id, else `f"line:{n}"`. Step 5: Run, pass, commit `feat(watch): read agent-factory seat streams`.
 
@@ -397,7 +397,7 @@ Files:
 
 Interfaces:
 - Consumes: rows with `meta.source == "watch"` and heartbeats with `meta.watch`.
-- Produces: `load` puts watch rows in a `watch(host, run_at, arrived_at, backfill, counts_json, high)` table and keeps them out of every total; `Machine` gains `watch: str` ("off", "0 new", "2 new, 1 high"); a flag `watch silent since <day>` when the latest heartbeat says the watch is on and the latest watch row is older than `STALE_AFTER`; `summary()` adds one Kata line after the token lines: `:mag: Watch: 0 new` or `:mag: Watch: 3 new, 1 high (hasami: pipe-to-shell 1, new-destination 2)`, listing each machine with hits, rules by count; `machines_html` gains a Watch column.
+- Produces: `load` puts watch rows in a `watch(host, run_at, arrived_at, backfill, counts_json, high)` table and keeps them out of every total; `Machine` gains `watch: str` ("off", "0 new", "2 new, 1 high"); a flag `watch silent since <day>` when the latest heartbeat says the watch is on and the latest watch row is older than `STALE_AFTER`; `summary()` adds one Kata line after the token lines: `:mag: Watch: 0 new` or `:mag: Watch: 3 new, 1 high (box: pipe-to-shell 1, new-destination 2)`, listing each machine with hits, rules by count; `machines_html` gains a Watch column.
 
 - [ ] Step 1: Write the failing tests: a watch row adds nothing to the token totals; two machines with hits produce one Kata line naming both; a machine with the watch on and no watch row for 30 hours is flagged; a backfill row is shown as `first run` and isn't counted as new.
 - [ ] Step 2: Run to see failure. Step 3: Implement.** Step 4: Run the suite, pass. Step 5: Commit `feat(watch): fleet column, silence flag and Kata line`.

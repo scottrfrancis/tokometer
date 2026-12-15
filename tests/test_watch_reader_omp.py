@@ -18,7 +18,7 @@ def fixture_home(monkeypatch):
 
 
 def test_kinds_and_text(fixture_home):
-    calls = list(read({}, "studio"))
+    calls = list(read({}, "mac"))
     assert {(c.kind, c.text) for c in calls} == {
         ("shell", "curl -s https://x.example/a"),
         ("read", "/w/repo/.env"),
@@ -29,10 +29,10 @@ def test_kinds_and_text(fixture_home):
 
 
 def test_fields_and_subagent(fixture_home):
-    calls = list(read({}, "studio"))
+    calls = list(read({}, "mac"))
     c = next(c for c in calls if c.record_key == "call_fake01")
     assert (c.harness, c.machine, c.session_id, c.cwd, c.model) == (
-        "omp", "studio", "sess-0001", "/w/repo", "qwen-fake")
+        "omp", "mac", "sess-0001", "/w/repo", "qwen-fake")
     assert c.ts == "2026-12-01T10:00:02.000Z"
     assert c.source_file.endswith("2026-12-01T10-00-00_sess0001.jsonl")
     sub = next(c for c in calls if c.record_key == "call_fake07")
@@ -40,20 +40,20 @@ def test_fields_and_subagent(fixture_home):
 
 
 def test_local_model_from_provider(fixture_home):
-    by = {c.record_key: c for c in read({}, "studio")}
+    by = {c.record_key: c for c in read({}, "mac")}
     assert by["call_fake01"].local_model is True
     assert by["call_fake06"].local_model is False
 
 
 def test_missing_sessions_dir_yields_nothing(tmp_path, monkeypatch):
     monkeypatch.setenv("OMP_SESSIONS_DIR", str(tmp_path / "nope"))
-    assert list(read({}, "studio")) == []
+    assert list(read({}, "mac")) == []
 
 
 def test_partial_line_skipped_and_unchanged_skipped(fixture_home):
     state = {}
-    first = list(read(state, "studio"))
-    assert first and list(read(state, "studio")) == []
+    first = list(read(state, "mac"))
+    assert first and list(read(state, "mac")) == []
     assert all(c.record_key != "call_fake_partial" for c in first)
     assert all(isinstance(v, list) and len(v) == 2 for v in state["files"].values())
 

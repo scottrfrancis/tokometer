@@ -9,7 +9,7 @@ def test_registered_domain_collapses_subdomains():
 
 
 def test_lan_hosts():
-    for h in ("localhost", "127.0.0.1", "::1", "studio.local", "dev", "192.168.4.7", "10.0.0.2", "100.101.102.103"):
+    for h in ("localhost", "127.0.0.1", "::1", "gpu.local", "box", "192.168.50.7", "10.0.0.2", "100.101.102.103"):
         assert is_lan_host(h), h
     for h in ("github.com", "8.8.8.8", "stats.vllm.ai"):
         assert not is_lan_host(h), h
@@ -33,8 +33,8 @@ def test_malformed_hosts_never_raise_and_are_not_lan():
 
 
 def test_port_suffix_is_stripped():
-    assert is_lan_host("studio.local:8080")
-    assert is_lan_host("dev:8080")
+    assert is_lan_host("gpu.local:8080")
+    assert is_lan_host("box:8080")
     assert not is_lan_host("github.com:8080")
 
 

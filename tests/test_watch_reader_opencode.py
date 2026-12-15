@@ -74,7 +74,7 @@ def env(tmp_path, monkeypatch):
 
 
 def test_kinds_and_text(env):
-    calls = list(read({}, "studio"))
+    calls = list(read({}, "mac"))
     assert {(c.kind, c.text) for c in calls} == {
         ("shell", "curl -s https://x.example/a"),
         ("fetch", "https://docs.example.io/p"),
@@ -84,15 +84,15 @@ def test_kinds_and_text(env):
 
 
 def test_fields(env):
-    c = next(c for c in read({}, "studio") if c.record_key == "prt_01")
+    c = next(c for c in read({}, "mac") if c.record_key == "prt_01")
     assert (c.harness, c.machine, c.session_id, c.cwd, c.model) == (
-        "opencode", "studio", "ses_fake1", "/w/repo", "model-fake")
+        "opencode", "mac", "ses_fake1", "/w/repo", "model-fake")
     assert c.ts == "2026-11-30T00:53:20.000Z"
     assert c.source_file == str(env)
 
 
 def test_local_model_from_provider_baseurl(env):
-    by = {c.record_key: c for c in read({}, "studio")}
+    by = {c.record_key: c for c in read({}, "mac")}
     assert by["prt_01"].local_model is True
     assert by["prt_05"].local_model is False
 
@@ -103,26 +103,26 @@ def test_provider_without_baseurl_is_not_local(env):
         {"role": "assistant", "providerID": "bare", "modelID": "m"}),))
     con.commit()
     con.close()
-    by = {c.record_key: c for c in read({}, "studio")}
+    by = {c.record_key: c for c in read({}, "mac")}
     assert by["prt_05"].local_model is False
 
 
 def test_incremental_on_rowid(env):
     state = {}
-    assert len(list(read(state, "studio"))) == 4
+    assert len(list(read(state, "mac"))) == 4
     assert state["rowid"][str(env)] > 0
-    assert list(read(state, "studio")) == []
+    assert list(read(state, "mac")) == []
     con = sqlite3.connect(str(env))
     con.execute("INSERT INTO part VALUES (?,?,?,?,?,?)",
                 _tool("prt_07", "read", {"filePath": "/w/repo/new"}))
     con.commit()
     con.close()
-    assert [c.record_key for c in read(state, "studio")] == ["prt_07"]
+    assert [c.record_key for c in read(state, "mac")] == ["prt_07"]
 
 
 def test_missing_database_yields_nothing(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENCODE_DB", str(tmp_path / "nope.db"))
-    assert list(read({}, "studio")) == []
+    assert list(read({}, "mac")) == []
 
 
 def _pending(pid, tool="read", status="pending", updated=None, rowid_hint=None):
@@ -150,37 +150,37 @@ def _insert(db, *rows):
 
 def test_pending_part_is_read_once_when_it_completes(env):
     state = {}
-    list(read(state, "studio"))
+    list(read(state, "mac"))
     _insert(env, _pending("prt_10"))
-    assert list(read(state, "studio")) == []
+    assert list(read(state, "mac")) == []
     _complete(env, "prt_10", {"filePath": "/w/repo/late"})
-    got = [c.record_key for c in read(state, "studio")]
-    got += [c.record_key for c in read(state, "studio")]
+    got = [c.record_key for c in read(state, "mac")]
+    got += [c.record_key for c in read(state, "mac")]
     assert got == ["prt_10"]
 
 
 def test_completed_part_after_pending_is_emitted_and_pending_follows(env):
     state = {}
-    list(read(state, "studio"))
+    list(read(state, "mac"))
     _insert(env, _pending("prt_10"), _tool("prt_11", "read", {"filePath": "/w/a"}))
-    assert [c.record_key for c in read(state, "studio")] == ["prt_11"]
-    assert [c.record_key for c in read(state, "studio")] == []
+    assert [c.record_key for c in read(state, "mac")] == ["prt_11"]
+    assert [c.record_key for c in read(state, "mac")] == []
     _complete(env, "prt_10", {"filePath": "/w/b"})
-    assert [c.record_key for c in read(state, "studio")] == ["prt_10"]
-    assert list(read(state, "studio")) == []
+    assert [c.record_key for c in read(state, "mac")] == ["prt_10"]
+    assert list(read(state, "mac")) == []
 
 
 def test_orphaned_running_part_does_not_block(env):
     state = {}
-    list(read(state, "studio"))
+    list(read(state, "mac"))
     _insert(env, _pending("prt_10", status="running", updated=1000),
             _tool("prt_11", "read", {"filePath": "/w/a"}))
-    assert [c.record_key for c in read(state, "studio")] == ["prt_11"]
+    assert [c.record_key for c in read(state, "mac")] == ["prt_11"]
     _insert(env, _tool("prt_12", "read", {"filePath": "/w/b"}))
-    assert [c.record_key for c in read(state, "studio")] == ["prt_12"]
+    assert [c.record_key for c in read(state, "mac")] == ["prt_12"]
 
 
 def test_edit_and_write_parts_are_not_reads(env):
     _insert(env, _tool("prt_20", "edit", {"filePath": "/w/repo/.env", "newString": "x"}),
             _tool("prt_21", "write", {"filePath": "/w/repo/.env", "content": "x"}))
-    assert not [c for c in read({}, "studio") if c.record_key in ("prt_20", "prt_21")]
+    assert not [c for c in read({}, "mac") if c.record_key in ("prt_20", "prt_21")]

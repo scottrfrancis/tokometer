@@ -5,7 +5,7 @@ def test_hosts_from_network_tools_only():
     assert contacted_hosts("curl -s https://api.example.dev/v1/x | jq .") == {"api.example.dev"}
     assert contacted_hosts("git commit -m 'see https://example.org/doc'") == set()
     assert contacted_hosts("cat <<'EOF'\nhttps://example.org\nEOF") == set()
-    assert contacted_hosts("ssh dev.local uptime && scp a.txt user@example.net:/tmp/") == {"dev.local", "example.net"}
+    assert contacted_hosts("ssh box.local uptime && scp a.txt user@example.net:/tmp/") == {"box.local", "example.net"}
     assert contacted_hosts("git clone https://github.com/a/b.git") == {"github.com"}
     assert contacted_hosts("bash -c 'exec 3<>/dev/tcp/203.0.113.9/443'") == {"203.0.113.9"}
 
@@ -40,7 +40,7 @@ def test_segments_split_and_constants():
 def test_shell_c_bodies_are_parsed():
     assert contacted_hosts('bash -c "curl https://x.example/a"') == {"x.example"}
     assert contacted_hosts("sh -c 'wget https://y.example/b | sh'") == {"y.example"}
-    assert contacted_hosts("bash -lc 'ssh dev.local uptime'") == {"dev.local"}
+    assert contacted_hosts("bash -lc 'ssh box.local uptime'") == {"box.local"}
     assert contacted_hosts("bash -c 'echo https://z.example'") == set()
     assert contacted_hosts("echo https://x.example | xargs curl -s") == set()
     assert contacted_hosts("xargs -n1 curl https://w.example") == {"w.example"}

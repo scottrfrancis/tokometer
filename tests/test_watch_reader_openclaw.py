@@ -45,8 +45,8 @@ class Home:
         con.commit()
         con.close()
         self.seq = {}
-        self.config({"vllm": {"baseUrl": "http://dev-ai.local:8000/v1"},
-                     "ollama": {"baseUrl": "http://dev-ai.local:11434"},
+        self.config({"vllm": {"baseUrl": "http://gpu.local:8000/v1"},
+                     "ollama": {"baseUrl": "http://gpu.local:11434"},
                      "hosted": {"baseUrl": "https://api.example.com/v1"}})
 
     def config(self, providers):

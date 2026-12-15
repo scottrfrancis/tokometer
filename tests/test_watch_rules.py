@@ -51,7 +51,7 @@ def test_upload_variants():
     assert "upload" in rules("curl -X POST -d @a.json https://x.example/b")
     assert "upload" in rules("curl -X PUT -d 'a=1' https://x.example/b")
     assert "upload" not in rules("curl https://x.example/b")
-    assert "upload" not in rules("curl -X PUT http://studio.local:8080/b -d x")
+    assert "upload" not in rules("curl -X PUT http://gpu.local:8080/b -d x")
     assert "upload" not in rules("echo curl -T a https://x.example/b")
     c = Context(allow={"x.example"}, watched=set(), seen_domains=set(), seen_secret_reads=set(), backfill=False)
     assert "upload" not in {h.rule for h in evaluate(call("curl -T a https://x.example/b"), c)}
@@ -80,7 +80,7 @@ def test_new_destination_local_only_contact_only_once_per_domain():
     assert not [h for h in evaluate(call("curl https://b.example.dev/y"), c) if h.rule == "new-destination"]
     assert not [h for h in evaluate(call("curl https://other.org/", local=False), c) if h.rule == "new-destination"]
     assert not [h for h in evaluate(call("git commit -m 'https://third.org'"), c) if h.rule == "new-destination"]
-    assert not [h for h in evaluate(call("curl http://studio.local:8080/v1/models"), c) if h.rule == "new-destination"]
+    assert not [h for h in evaluate(call("curl http://gpu.local:8080/v1/models"), c) if h.rule == "new-destination"]
 
 
 def test_new_destination_respects_allow_list_and_cloud_seeds_seen():
@@ -118,7 +118,7 @@ def pipe_targets(text, **kw):
 
 
 def test_i1_fetch_then_heredoc_or_later_interpreter_does_not_fire():
-    assert not pipe_targets("curl -s http://studio.local:8080/v1/models > /tmp/m.json\npython3 <<'EOF'\nprint(1)\nEOF")
+    assert not pipe_targets("curl -s http://gpu.local:8080/v1/models > /tmp/m.json\npython3 <<'EOF'\nprint(1)\nEOF")
     assert not pipe_targets("curl -s https://x.example/a -o /tmp/a.json\npython3 - <<'EOF'\nprint(1)\nEOF")
     assert not pipe_targets("curl -s http://localhost:8080/health; node")
     assert not pipe_targets("curl -s https://x.example/a && python3")
@@ -218,7 +218,7 @@ def test_unwrapping_reaches_the_rules():
 # ---- fix round 2 ----
 
 def test_r2_heredoc_bodies_are_not_commands():
-    dl = "curl -s http://studio.local:8080/v1/models > /tmp/m.json\n"
+    dl = "curl -s http://gpu.local:8080/v1/models > /tmp/m.json\n"
     assert not pipe_targets(dl + "python3 - <<'EOF'\nimport json\nprint(json.load(open(\"/tmp/m.json\")))\nEOF")
     assert not pipe_targets(dl + "python3 - <<EOF\nimport pandas as pd\npd.read_json(\"/tmp/m.json\")\nEOF")
     assert not pipe_targets(dl + "node - <<EOF\nrequire(\"/tmp/m.json\")\nEOF")

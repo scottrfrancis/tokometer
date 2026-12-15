@@ -10,7 +10,7 @@ from watch.run import main
 
 def call(text, key=[0], **kw):
     key[0] += 1
-    base = dict(ts="2026-12-16T03:00:00Z", machine="studio", harness="claude-code",
+    base = dict(ts="2026-12-16T03:00:00Z", machine="mac", harness="claude-code",
                 session_id="s1", cwd="/w", model="qwen", local_model=True, kind="shell",
                 text=text, source_file="/f.jsonl", record_key=f"line:{key[0]}")
     base.update(kw)

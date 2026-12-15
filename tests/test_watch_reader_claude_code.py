@@ -16,7 +16,7 @@ def fixture_home(monkeypatch):
 
 
 def test_reads_tool_uses_with_kinds(fixture_home):
-    calls = list(read({}, "studio"))
+    calls = list(read({}, "mac"))
     assert {(c.kind, c.text) for c in calls} >= {
         ("shell", "curl -s https://x.example/a"),
         ("fetch", "https://docs.example.io/p"),
@@ -28,17 +28,17 @@ def test_reads_tool_uses_with_kinds(fixture_home):
 
 
 def test_fields_and_subagent(fixture_home):
-    c = next(c for c in read({}, "studio") if c.record_key == "toolu_fake01")
+    c = next(c for c in read({}, "mac") if c.record_key == "toolu_fake01")
     assert (c.harness, c.machine, c.session_id, c.cwd) == (
-        "claude-code", "studio", "sess-0001", "/w/repo")
+        "claude-code", "mac", "sess-0001", "/w/repo")
     assert c.ts == "2026-12-01T10:00:02.000Z"
     assert c.source_file.endswith("sess-0001.jsonl")
     assert any(c.record_key == "toolu_fake08" and "subagents" in c.source_file
-               for c in read({}, "studio"))
+               for c in read({}, "mac"))
 
 
 def test_local_model_from_model_name(fixture_home):
-    calls = list(read({}, "studio"))
+    calls = list(read({}, "mac"))
     assert any(c.local_model and c.model == "qwen3.6-35b-a3b-mtp" for c in calls)
     assert all(not c.local_model for c in calls if (c.model or "").startswith("claude-"))
     assert not next(c for c in calls if c.model == "<synthetic>").local_model
@@ -46,8 +46,8 @@ def test_local_model_from_model_name(fixture_home):
 
 def test_partial_last_line_skipped_and_state_skips_unchanged(fixture_home):
     state = {}
-    first = list(read(state, "studio"))
-    assert first and list(read(state, "studio")) == []
+    first = list(read(state, "mac"))
+    assert first and list(read(state, "mac")) == []
     assert all(c.record_key != "toolu_fake_partial" for c in first)
     assert all(isinstance(v, list) and len(v) == 2 for v in state["files"].values())
 
@@ -72,7 +72,7 @@ def test_no_claude_dir_yields_nothing(tmp_path, monkeypatch):
     monkeypatch.delenv("CLAUDE_CONFIG_ROOTS", raising=False)
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
-    assert list(read({}, "studio")) == []
+    assert list(read({}, "mac")) == []
 
 
 _LINE = ('{"type":"assistant","timestamp":"2026-12-01T10:00:00Z","sessionId":"s",'
