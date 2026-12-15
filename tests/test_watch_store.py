@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from lib import ledger
 from watch.model import Hit, ToolCall
-from watch.store import latest_run, load_context, save_context, write_hits
+from watch.store import latest_run, load_context, record_run, save_context, write_hits
 
 
 def make_call(**kw):
@@ -75,3 +75,49 @@ def test_latest_run(tmp_tokometer):
     write_hits(con, make_call(record_key="1"), [Hit("upload", "high", "x")], "h", "2026-12-16T04:00:00Z", True)
     write_hits(con, make_call(record_key="2"), [Hit("upload", "high", "x")], "h", "2026-12-17T04:00:00Z", False)
     assert latest_run(con) == ("2026-12-17T04:00:00Z", False)
+
+
+def test_first_seen_follows_the_rule_and_where_the_session_ran(tmp_tokometer):
+    con = ledger.connect()
+    cases = [
+        ("upload", False, 0),
+        ("new-destination", True, 1),
+        ("secret-read", False, 1),
+        ("secret-read", True, 0),
+    ]
+    for i, (rule, local, want) in enumerate(cases):
+        write_hits(con, make_call(record_key=str(i), local_model=local),
+                   [Hit(rule, "low", "t")], "h", "r", False)
+        (got,) = con.execute("SELECT first_seen FROM tool_flags ORDER BY rowid DESC LIMIT 1").fetchone()
+        assert got == want, (rule, local)
+
+
+def test_a_run_with_no_hits_is_still_the_latest_run(tmp_tokometer):
+    con = ledger.connect()
+    record_run("2026-12-18T04:00:00Z", False, 0)
+    assert latest_run(con) == ("2026-12-18T04:00:00Z", False)
+
+
+def test_latest_run_prefers_the_state_record_over_old_rows(tmp_tokometer):
+    con = ledger.connect()
+    write_hits(con, make_call(), [Hit("upload", "high", "x")], "h", "2026-12-16T04:00:00Z", True)
+    record_run("2026-12-17T04:00:00Z", False, 0)
+    assert latest_run(con) == ("2026-12-17T04:00:00Z", False)
+
+
+def test_record_run_and_save_context_keep_each_others_keys(tmp_tokometer):
+    ctx = load_context(tmp_tokometer / "a", tmp_tokometer / "b")
+    ctx.seen_domains.add("example.dev")
+    save_context(ctx)
+    record_run("2026-12-17T04:00:00Z", True, 3)
+    assert "example.dev" in load_context(tmp_tokometer / "a", tmp_tokometer / "b").seen_domains
+    ctx.seen_domains.add("two.dev")
+    save_context(ctx)
+    con = ledger.connect()
+    assert latest_run(con) == ("2026-12-17T04:00:00Z", True)
+    assert ledger.load_state("watch")["hits"] == 3
+
+
+def test_recording_a_run_alone_does_not_end_the_backfill(tmp_tokometer):
+    record_run("2026-12-17T04:00:00Z", True, 0)
+    assert load_context(tmp_tokometer / "a", tmp_tokometer / "b").backfill is True
