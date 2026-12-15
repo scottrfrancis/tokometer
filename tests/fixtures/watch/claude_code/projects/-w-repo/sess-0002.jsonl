@@ -1,0 +1,1 @@
+{"type": "assistant", "uuid": "q1", "timestamp": "2026-12-01T11:00:00.000Z", "sessionId": "sess-0002", "cwd": "/w/other", "message": {"model": "qwen3.6-35b-a3b-mtp", "id": "msg_q1", "role": "assistant", "content": [{"type": "tool_use", "id": "toolu_fake09", "name": "Bash", "input": {"command": "ls /w/other"}}]}}

@@ -1,0 +1,1 @@
+{"type": "assistant", "uuid": "s1", "timestamp": "2026-12-01T10:01:00.000Z", "sessionId": "sess-0001", "cwd": "/w/repo", "message": {"model": "claude-fake-model-1", "id": "msg_s1", "role": "assistant", "content": [{"type": "tool_use", "id": "toolu_fake08", "name": "Bash", "input": {"command": "wget https://sub.example/f"}}]}}
