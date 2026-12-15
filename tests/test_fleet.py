@@ -395,3 +395,169 @@ def test_the_page_counts_merged_prs_in_the_period():
     html = _report(con).html()
 
     assert '<div class="num">2</div><div class="lbl">PRs merged' in html
+
+
+# ---- the tool-call watch
+
+def _local(*a):
+    return dt.datetime(*a).astimezone()
+
+
+def hb_watch(host, at, on):
+    r = heartbeat(host, at)
+    r["meta"]["watch"] = on
+    return r
+
+
+def watch_row(host, run_at, counts, *, high=0, backfill=False, ts=None):
+    """What push.client sends per run: zero tokens, ts is the push time, meta.run_at the run."""
+    return rec(host, ts or run_at, harness="tokometer", provider=None, model=None, org=None,
+               sub=None, build=HUB_BUILD, source="watch", uid=f"watch:{host}:{run_at.isoformat()}",
+               run_at=run_at.isoformat(), backfill=backfill, counts=counts, high=high)
+
+
+WATCH_AT = _local(2026, 12, 3, 3, 0)        # 1h40 before NOW
+HB_AT = _local(2026, 12, 3, 4, 0)
+
+
+def _watch_report(rows):
+    return fleet.Report(fleet.load(fleet_rows() + rows), expected=EXPECTED,
+                        since=dt.date(2026, 11, 28), now=NOW, hub_build=HUB_BUILD, last_seen={})
+
+
+def test_a_watch_row_adds_nothing_to_the_ledger(con):
+    before = _report(con).summary()
+    rows = [watch_row("hasami", WATCH_AT, {"pipe-to-shell": 1}, high=1, ts=NOW)]
+
+    con2 = fleet.load(fleet_rows() + rows)
+    after = _report(con2).summary()
+
+    assert con2.execute("SELECT COUNT(*) FROM usage").fetchone() == con.execute(
+        "SELECT COUNT(*) FROM usage").fetchone()
+    assert con2.execute("SELECT COUNT(*) FROM usage WHERE harness='tokometer'").fetchone() == (0,)
+    assert after["yesterday"] == before["yesterday"]
+    assert after["period"] == before["period"]
+    hasami = next(m for m in _report(con2).machines() if m.host == "hasami")
+    assert hasami.last_activity == next(m for m in _report(con).machines()
+                                        if m.host == "hasami").last_activity
+
+
+def test_watch_rows_land_in_their_own_table_once_per_run():
+    run = watch_row("hasami", WATCH_AT, {"upload": 2}, high=2)
+    resent = dict(run, ts=NOW, arrived_at=NOW)
+
+    con = fleet.load([run, resent])
+
+    rows = con.execute("SELECT host, run_at, backfill, counts_json, high FROM watch").fetchall()
+    assert len(rows) == 1
+    assert rows[0][0] == "hasami" and rows[0][2] == 0 and rows[0][4] == 2
+    assert json.loads(rows[0][3]) == {"upload": 2}
+
+
+def test_two_machines_with_hits_make_one_kata_line_naming_both():
+    r = _watch_report([
+        hb_watch("hasami", HB_AT, True), hb_watch("studio", HB_AT, True),
+        watch_row("hasami", WATCH_AT, {"new-destination": 2, "pipe-to-shell": 1}, high=1),
+        watch_row("studio", WATCH_AT, {"secret-read": 4}),
+    ])
+
+    lines = [l for l in r.summary()["kata_lines"] if "Watch" in l]
+
+    assert lines == [":mag: Watch: 7 new, 1 high (studio: secret-read 4; "
+                     "hasami: pipe-to-shell 1, new-destination 2)"]   # machine order, as in the table
+    by = {m.host: m for m in r.machines()}
+    assert by["hasami"].watch == "3 new, 1 high"
+    assert by["studio"].watch == "4 new"
+
+
+def test_the_watch_line_follows_the_token_lines_and_precedes_the_flags():
+    r = _watch_report([hb_watch("hasami", HB_AT, True), watch_row("hasami", WATCH_AT, {})])
+
+    lines = r.summary()["kata_lines"]
+
+    assert lines[2] == ":mag: Watch: 0 new"
+    assert lines[3].startswith(":warning:")
+
+
+def test_only_the_latest_run_counts_as_new():
+    earlier = _local(2026, 12, 2, 3, 0)
+    r = _watch_report([hb_watch("hasami", HB_AT, True),
+                       watch_row("hasami", earlier, {"upload": 5}, high=5),
+                       watch_row("hasami", WATCH_AT, {"upload": 1}, high=1)])
+
+    assert {m.host: m for m in r.machines()}["hasami"].watch == "1 new, 1 high"
+    assert ":mag: Watch: 1 new, 1 high (hasami: upload 1)" in r.summary()["kata_lines"]
+
+
+def test_the_run_time_orders_runs_not_the_push_time():
+    older, newer = _local(2026, 12, 2, 3, 0), WATCH_AT
+    r = _watch_report([hb_watch("hasami", HB_AT, True),
+                       watch_row("hasami", newer, {"upload": 1}, high=1, ts=_local(2026, 12, 3, 3, 5)),
+                       watch_row("hasami", older, {"upload": 5}, high=5, ts=_local(2026, 12, 3, 4, 0))])
+
+    assert {m.host: m for m in r.machines()}["hasami"].watch == "1 new, 1 high"
+
+
+def test_a_backfill_run_is_a_first_run_and_not_new():
+    r = _watch_report([hb_watch("hasami", HB_AT, True),
+                       watch_row("hasami", WATCH_AT, {"upload": 40}, high=40, backfill=True),
+                       hb_watch("studio", HB_AT, True),
+                       watch_row("studio", WATCH_AT, {"namespace": 2})])
+
+    assert {m.host: m for m in r.machines()}["hasami"].watch == "first run"
+    assert ":mag: Watch: 2 new (studio: namespace 2; hasami: first run)" in r.summary()["kata_lines"]
+
+
+def test_a_machine_with_the_watch_off_is_left_out():
+    r = _watch_report([hb_watch("hasami", HB_AT, True), watch_row("hasami", WATCH_AT, {}),
+                       hb_watch("studio", HB_AT, False)])
+
+    by = {m.host: m for m in r.machines()}
+
+    assert by["studio"].watch == "off"
+    assert by["studio"].flags == []
+    assert by["hasami"].watch == "0 new"
+    assert ":mag: Watch: 0 new" in r.summary()["kata_lines"]
+
+
+def test_a_heartbeat_without_the_flag_is_off_and_no_line_appears_when_nobody_watches(con):
+    by = {m.host: m for m in _report(con).machines()}
+
+    assert by["studio"].watch == "off"
+    assert not any("Watch" in l for l in _report(con).summary()["kata_lines"])
+
+
+def test_a_watch_on_machine_with_no_run_for_30_hours_is_flagged_silent():
+    old = _local(2026, 12, 2, 0, 0)          # Wed, 52h before NOW (Thu 04:40)
+    r = _watch_report([hb_watch("hasami", HB_AT, True), watch_row("hasami", old, {"upload": 1}, high=1)])
+
+    m = {m.host: m for m in r.machines()}["hasami"]
+
+    assert "watch silent since Wed" in m.flags
+    assert "hasami: watch silent since Wed" in r.summary()["flags"]
+
+
+def test_a_watch_on_machine_with_no_run_at_all_is_flagged_silent():
+    r = _watch_report([hb_watch("hasami", _local(2026, 12, 1, 4, 0), True),
+                       hb_watch("hasami", HB_AT, True)])
+
+    m = {m.host: m for m in r.machines()}["hasami"]
+
+    assert "watch silent since Tue" in m.flags
+
+
+def test_a_recent_run_or_a_watch_off_machine_is_not_flagged_silent():
+    r = _watch_report([hb_watch("hasami", HB_AT, True), watch_row("hasami", WATCH_AT, {}),
+                       hb_watch("studio", HB_AT, False)])
+
+    assert not any("watch silent" in f for m in r.machines() for f in m.flags)
+
+
+def test_the_page_has_a_watch_column():
+    r = _watch_report([hb_watch("hasami", HB_AT, True),
+                       watch_row("hasami", WATCH_AT, {"upload": 2}, high=2)])
+
+    html = r.html()
+
+    assert "<th>watch</th>" in html
+    assert "<td>2 new, 2 high</td>" in html

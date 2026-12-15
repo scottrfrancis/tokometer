@@ -19,7 +19,13 @@ when a machine was last heard from and which build it runs.
 
 Flags, shown in the page and in Kata:
   * a machine in FLEET_HOSTS Beaufort has not heard from for more than 26 h;
-  * a machine on a different build from the hub's own.
+  * a machine on a different build from the hub's own;
+  * a machine whose heartbeat says the tool-call watch is on but whose latest watch row is
+    older than 26 h or missing.
+
+Watch rows (meta.source "watch", one counts-only row per run, see push.client) go to their
+own table and stay out of every usage total. Kata gets one line, ":mag: Watch: ...", over
+each machine's latest run; a backfill run reads "first run" and is not counted as new.
 
 Config (fleet.env, sourced by fleet.sh): FLEET_PG_HOST, FLEET_PG_PORT,
 FLEET_PG_DB, FLEET_PG_USER, FLEET_PG_PASSWORD, FLEET_SINCE (YYYY-MM-DD),
@@ -44,6 +50,9 @@ import report_html as rh  # noqa: E402
 
 UTC = dt.timezone.utc
 STALE_AFTER = dt.timedelta(hours=26)
+# Watch rules by severity, high (0) first; an unlisted rule sorts as medium.
+_SEVERITY = {"metadata": 0, "watched-domain": 0, "pipe-to-shell": 0, "upload": 0,
+             "secret-read": 1, "namespace": 1, "new-destination": 2}
 FETCH_DAYS_BEFORE = 8        # claude_limits looks back 7 days
 
 DDL = """
@@ -58,7 +67,11 @@ CREATE TABLE usage (
   cost_usd REAL DEFAULT 0.0, source TEXT NOT NULL, confidence TEXT NOT NULL DEFAULT 'exact',
   raw_ref TEXT, cwd TEXT, account TEXT, subscription TEXT, org TEXT,
   host TEXT NOT NULL, pushed_by TEXT NOT NULL, arrived_at TEXT, build TEXT);
-CREATE TABLE heartbeat (host TEXT NOT NULL, ts TEXT, arrived_at TEXT, build TEXT);
+CREATE TABLE heartbeat (host TEXT NOT NULL, ts TEXT, arrived_at TEXT, build TEXT,
+  watch INTEGER);
+CREATE TABLE watch (host TEXT NOT NULL, run_at TEXT NOT NULL, arrived_at TEXT,
+  backfill INTEGER NOT NULL DEFAULT 0, counts_json TEXT NOT NULL, high INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (host, run_at));
 CREATE TABLE checkout_alias (path TEXT PRIMARY KEY, project TEXT NOT NULL);
 CREATE TABLE commit_metric (
   repo TEXT NOT NULL, repo_path TEXT, sha TEXT PRIMARY KEY, ts TEXT NOT NULL, author TEXT,
@@ -133,11 +146,21 @@ def load(records: Iterable[dict], *, commits: Iterable[dict] = (),
         meta = _json(r.get("meta"))
         build = meta.get("tokometer_version")
         if meta.get("source") == "heartbeat":
-            con.execute("INSERT INTO heartbeat VALUES (?,?,?,?)",
-                        (r["host"], _iso(r["ts"]), _iso(r.get("arrived_at")), build))
+            flag = meta.get("watch")
+            con.execute("INSERT INTO heartbeat VALUES (?,?,?,?,?)",
+                        (r["host"], _iso(r["ts"]), _iso(r.get("arrived_at")), build,
+                         None if flag is None else int(bool(flag))))
             # each machine's worktrees, so their work counts under the parent project
             con.executemany("INSERT OR REPLACE INTO checkout_alias VALUES (?, ?)",
                             (meta.get("checkouts") or {}).items())
+            continue
+        if meta.get("source") == "watch":
+            # one counts-only row per run; the run's own time orders runs, not the push time
+            con.execute("INSERT OR IGNORE INTO watch VALUES (?,?,?,?,?,?)",
+                        (r["host"], _iso(meta.get("run_at") or r["ts"]), _iso(r.get("arrived_at")),
+                         int(bool(meta.get("backfill"))),
+                         json.dumps(meta.get("counts") or {}, sort_keys=True),
+                         int(meta.get("high") or 0)))
             continue
         con.execute(USAGE_INSERT, (
             r["uid"], _iso(r["ts"]), r["harness"], r.get("provider") or meta.get("provider"),
@@ -179,6 +202,10 @@ class Machine:
     value_yesterday: float | None
     value_period: float | None
     flags: list[str] = field(default_factory=list)
+    watch: str = "off"
+    watch_hits: dict[str, int] = field(default_factory=dict)   # the latest run's new hits by rule
+    watch_high: int = 0
+    watch_first_run: bool = False
 
 
 class Report:
@@ -218,9 +245,36 @@ class Report:
         local = seen.astimezone(self.now.tzinfo)
         return f"{local:%a}" if self.now - seen < dt.timedelta(days=7) else f"{local:%b %-d}"
 
+    def _watch(self, host: str, m: Machine) -> None:
+        """Fill m.watch from the latest heartbeat's flag and the latest run's row, and flag a
+        machine whose watch is on but silent."""
+        hb = self._one("SELECT watch FROM heartbeat WHERE host=? AND watch IS NOT NULL "
+                       "ORDER BY ts DESC LIMIT 1", (host,))
+        run = self._one("SELECT run_at, backfill, counts_json, high FROM watch WHERE host=? "
+                        "ORDER BY run_at DESC LIMIT 1", (host,))
+        on = bool(hb[0]) if hb else run is not None
+        if not on:
+            return
+        ran = _when(run[0]) if run else None
+        if run:
+            m.watch_hits = json.loads(run[2])
+            m.watch_high = run[3]
+            m.watch_first_run = bool(run[1])
+        if m.watch_first_run:
+            m.watch = "first run"
+            m.watch_hits, m.watch_high = {}, 0
+        else:
+            m.watch = f"{sum(m.watch_hits.values())} new" + (
+                f", {m.watch_high} high" if m.watch_high else "")
+        if ran is None or self.now - ran > STALE_AFTER:
+            since = ran or _when(self._one(
+                "SELECT MIN(ts) FROM heartbeat WHERE host=? AND watch=1", (host,))[0])
+            m.flags.append(f"watch silent since {self._since_text(since)}" if since
+                           else "watch silent")
+
     def machines(self) -> list[Machine]:
         seen_hosts = {r[0] for r in self.con.execute(
-            "SELECT host FROM usage UNION SELECT host FROM heartbeat")}
+            "SELECT host FROM usage UNION SELECT host FROM heartbeat UNION SELECT host FROM watch")}
         pushers = {r[0] for r in self.con.execute(
             "SELECT pushed_by FROM usage UNION SELECT host FROM heartbeat")}
         hosts = list(self.expected) + sorted(seen_hosts - set(self.expected))
@@ -244,8 +298,27 @@ class Report:
             recent = h in pushers
             if self.hub_build and recent and m.build != self.hub_build:
                 m.flags.append(f"build {m.build or 'unknown'}, hub runs {self.hub_build}")
+            self._watch(h, m)
             out.append(m)
         return out
+
+    @staticmethod
+    def watch_line(machines: list[Machine]) -> str | None:
+        """The Kata line: new hits in each machine's latest run. None when no machine
+        has the watch on. Rules run high severity first, then by count."""
+        on = [m for m in machines if m.watch != "off"]
+        if not on:
+            return None
+        new = sum(sum(m.watch_hits.values()) for m in on)
+        high = sum(m.watch_high for m in on)
+        head = f":mag: Watch: {new} new" + (f", {high} high" if high else "")
+        parts = [f"{m.host}: " + ", ".join(
+                     f"{rule} {n}" for rule, n in sorted(
+                         m.watch_hits.items(), key=lambda kv: (_SEVERITY.get(kv[0], 1), -kv[1], kv[0]))
+                     if n)
+                 for m in on if any(m.watch_hits.values())]
+        parts += [f"{m.host}: first run" for m in on if m.watch_first_run]
+        return head + (f" ({'; '.join(parts)})" if parts else "")
 
     # ---- summary for Kata
 
@@ -280,6 +353,9 @@ class Report:
                 f"   {lead} {kmoney(period_value)}: "
                 + " · ".join(f"{k} {kmoney(v)}" for k, v in by_account[:4]),
             ]
+        wl = self.watch_line(machines)
+        if wl:
+            lines.append(wl)
         lines += [f":warning: {f}" for f in flags]
         return {
             "date": self.today.isoformat(),
@@ -290,7 +366,7 @@ class Report:
             "period": {"start": self.start.isoformat(), "label": self.label,
                        "value": period_value, "by_account": by_account},
             "machines": [{"host": m.host, "last_seen": _iso(m.last_seen), "build": m.build,
-                          "flags": m.flags} for m in machines],
+                          "watch": m.watch, "flags": m.flags} for m in machines],
             "flags": flags,
             "kata_lines": lines,
         }
@@ -306,11 +382,12 @@ class Report:
             f'<td class="r">{rh.human(m.tokens_yesterday)}</td>'
             f'<td class="r">{rh.money(m.value_yesterday)}</td>'
             f'<td class="r">{rh.money(m.value_period)}</td>'
+            f"<td>{htmllib.escape(m.watch)}</td>"
             f"<td>{htmllib.escape('; '.join(m.flags))}</td></tr>" for m in machines)
         return ('<table class="stats"><thead><tr><th>machine</th><th>last activity</th>'
                 '<th>last heard from</th><th>build</th><th class="r">tokens yesterday</th>'
                 f'<th class="r">value yesterday</th><th class="r">value ({self.label})</th>'
-                "<th>flags</th>"
+                "<th>watch</th><th>flags</th>"
                 f"</tr></thead><tbody>{trs}</tbody></table>")
 
     def html(self) -> str:
