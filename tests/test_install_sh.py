@@ -317,3 +317,47 @@ exec "{real}" "$@"
     out = result.stdout + result.stderr
     assert "externally-managed-environment" not in out, out
     assert "playwright unavailable" in out
+
+
+def test_install_stages_the_watch_package_and_table(tmp_path):
+    result, tokometer_home = _run_install(tmp_path, uname_override="Linux")
+    assert result.returncode == 0, result.stderr
+    for name in ("__init__.py", "model.py", "rules.py", "store.py", "redact.py"):
+        assert (tokometer_home / "watch" / name).is_file(), name
+    assert (tokometer_home / "watch-domains.example").read_text().count("aliyuncs.com") == 1
+    import sqlite3
+    con = sqlite3.connect(str(tokometer_home / "ledger.db"))
+    tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    con.close()
+    assert "tool_flags" in tables
+
+
+def test_install_copies_watch_readers_when_present(tmp_path):
+    readers = REPO_ROOT / "watch" / "readers"
+    made = not readers.exists()
+    readers.mkdir(exist_ok=True)
+    probe = readers / "_install_probe.py"
+    probe.write_text("")
+    try:
+        result, tokometer_home = _run_install(tmp_path, uname_override="Linux")
+        assert result.returncode == 0, result.stderr
+        assert (tokometer_home / "watch" / "readers" / "_install_probe.py").is_file()
+    finally:
+        probe.unlink()
+        if made:
+            readers.rmdir()
+
+
+def test_install_creates_the_watch_list_once_and_never_overwrites_it(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    result, tokometer_home = _run_install(tmp_path / "a", uname_override="Linux")
+    assert result.returncode == 0, result.stderr
+    watched = tokometer_home / "watch-domains.txt"
+    assert watched.read_text() == (REPO_ROOT / "watch-domains.example").read_text()
+
+    watched.write_text("# mine\nexample.org\n")
+    result, _ = _run_install(tmp_path / "b", uname_override="Linux",
+                             extra_env={"TOKOMETER_HOME": str(tokometer_home)})
+    assert result.returncode == 0, result.stderr
+    assert watched.read_text() == "# mine\nexample.org\n"

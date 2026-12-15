@@ -246,6 +246,24 @@ TOKOMETER_API_CREDIT_RENEWS=18
 FLEET_HUB=hub.local
 ```
 
+## Watch
+
+An opt-in daily review of the tool calls your coding agents made. With `TOKOMETER_WATCH=1` in
+`tokometer.env`, `daily.sh` runs `python3 -m watch.run` after the session-log step. It reads the
+transcripts of every enabled harness and flags calls to cloud metadata endpoints, pipes of a download
+into a shell, uploads to hosts outside your network, domains on your watch list, reads of secret
+files and namespace tricks such as `unshare`. For sessions on a local model it also notes the first
+call to each new destination. The first run seeds what it has seen and reports only the rules above.
+
+Two plain-text lists live in `~/.tokometer/`, one domain per line with `#` comments:
+`watch-allow.txt` for destinations to ignore and `watch-domains.txt` for domains to flag
+(`install.sh` creates it from `watch-domains.example` and never overwrites it). Loopback, `*.local` names and private and Tailscale
+(100.64.0.0/10) addresses count as your network. Tailscale `*.ts.net` names do not, because a Funnel
+name is reachable from the internet: put your own tailnet name, such as `tail1234.ts.net`, in
+`watch-allow.txt`. Commands never leave the machine: hits are stored in the local
+ledger, and the push carries only counts and rule names. The watch reads transcripts and never runs,
+fetches or resolves anything in them. A watch failure does not stop the harvest, report or push.
+
 ## Privacy
 
 Each collector reads what a tool already writes on disk and normalizes it into `~/.tokometer/ledger.db`.

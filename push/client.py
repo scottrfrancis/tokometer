@@ -185,7 +185,7 @@ def _installed_build() -> str | None:
         return None
 
 
-def _host() -> str:
+def host() -> str:
     """Canonical host identity stamped onto every pushed row.
 
     Warehouse rows are grouped by this string, so it must be stable and
@@ -236,6 +236,8 @@ class PushResult:
             "quarantined": self.quarantined, "error": self.error,
         }
 
+
+_host = host
 
 def _post(url: str, token: str, body: dict, timeout: int = 30) -> tuple[int, dict]:
     data = json.dumps(body).encode("utf-8")
@@ -510,7 +512,9 @@ def heartbeat_row(now: dt.datetime | None = None,
     inside another machine's folders to see which project a worktree is of."""
     now = now or dt.datetime.now(dt.timezone.utc)
     host = _host()
-    meta: dict[str, Any] = {"source": "heartbeat", "confidence": "exact"}
+    meta: dict[str, Any] = {"source": "heartbeat", "confidence": "exact",
+                            "watch": os.environ.get("TOKOMETER_WATCH") == "1"
+                            or _watch_ran_within(now, WATCH_ON_WINDOW)}
     build = _installed_build()
     if build:
         meta["tokometer_version"] = build
@@ -529,6 +533,89 @@ def heartbeat_row(now: dt.datetime | None = None,
     }
 
 
+# The heartbeat says the watch is on while a run is recorded within this window, whatever
+# the pushing process's environment: a Linux push timer loads only flightplan.env.
+WATCH_ON_WINDOW = dt.timedelta(days=2)
+_READER_NAME = re.compile(r"[a-z][a-z0-9_]{0,39}")
+
+
+def _watch_ran_within(now: dt.datetime, window: dt.timedelta) -> bool:
+    """Whether the watch state records a run within window of now. False on any
+    failure: the heartbeat must always go."""
+    try:
+        from lib import ledger  # lazy, as in watch_row
+        run_at = ledger.load_state("watch").get("run_at")
+        if not run_at:
+            return False
+        ran = dt.datetime.fromisoformat(str(run_at).replace("Z", "+00:00"))
+        if ran.tzinfo is None:
+            ran = ran.replace(tzinfo=dt.timezone.utc)
+        return now - ran <= window
+    except Exception:
+        return False
+
+
+def watch_row(con: sqlite3.Connection, now: dt.datetime | None = None) -> dict | None:
+    """One zero-token row per watch run: counts by rule, the high-severity total and
+    each reader's status, so the fleet report and Morning Kata can show a Watch line.
+
+    Nothing a hit said leaves the machine: no command, path, host, session or
+    working directory. Reader names pass only when they look like one ("omp",
+    "claude_code") and statuses only as "ok" or "failed". In a run that is not a
+    first run, rows a reader wrote during its own first read (backfill=1) are not
+    counted. The uid names the run, so every run stores; the heartbeat's repeats
+    all day. None when the watch has not run."""
+    from watch import store  # lazy: `python3 push/client.py` has no repo root on sys.path
+    run = store.latest_run(con)
+    if run is None:
+        return None
+    run_at, backfill = run
+    counts: dict[str, int] = {}
+    high = 0
+    for rule, severity in con.execute(
+            "SELECT rule, severity FROM tool_flags WHERE run_at = ? AND (backfill = 0 OR ?)",
+            (run_at, 1 if backfill else 0)):
+        counts[rule] = counts.get(rule, 0) + 1
+        high += severity == "high"
+    readers = {str(k): v for k, v in store.latest_readers().items()
+               if _READER_NAME.fullmatch(str(k)) and v in ("ok", "failed")}
+    now = now or dt.datetime.now(dt.timezone.utc)
+    host = _host()
+    return {
+        "uid": f"watch:{host}:{run_at}",
+        "host": host,
+        "ts": now.astimezone(dt.timezone.utc).replace(microsecond=0)
+                 .isoformat().replace("+00:00", "Z"),
+        "harness": "tokometer",
+        "provider": None, "model": None, "account": None, "session_id": None, "cwd": None,
+        "input_tokens": 0, "output_tokens": 0, "cache_read": 0, "cache_write": 0,
+        "cost_usd": 0,
+        "meta": {"source": "watch", "confidence": "exact", "run_at": run_at,
+                 "backfill": backfill, "counts": counts, "high": high, "readers": readers},
+    }
+
+
+def _watch_rows(db_path: Path | None, now: dt.datetime | None) -> list[dict]:
+    """The latest run's row as a list, or [] when the watch has not run or
+    anything about it fails (no tool_flags table yet, a missing watch/ package,
+    an unreadable state file). The heartbeat must always go.
+
+    Every push sends it, whatever TOKOMETER_WATCH says in this process: the row
+    holds counts and reader names only, and Beaufort keeps one copy per uid."""
+    try:
+        db_path = db_path or DB_PATH
+        if not Path(db_path).exists():
+            return []
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=30)
+        try:
+            row = watch_row(con, now)
+        finally:
+            con.close()
+    except Exception:
+        return []
+    return [row] if row else []
+
+
 def send_heartbeat(*, ingest_url: str | None = None, token: str | None = None,
                    now: dt.datetime | None = None, db_path: Path | None = None) -> dict:
     ingest_url = ingest_url or os.environ.get("FLIGHTPLAN_INGEST_URL")
@@ -537,7 +624,7 @@ def send_heartbeat(*, ingest_url: str | None = None, token: str | None = None,
         return {"ok": False, "error": "FLIGHTPLAN_INGEST_URL and FLIGHTPLAN_INGEST_TOKEN unset"}
     _, ep_path, _ = KIND_TABLES["tokometer_usage"]
     body = {"schema_version": SCHEMA_VERSION, "host": _host(),
-            "rows": [heartbeat_row(now, _checkouts(db_path))]}
+            "rows": [heartbeat_row(now, _checkouts(db_path))] + _watch_rows(db_path, now)}
     status, payload = _post(f"{ingest_url.rstrip('/')}/ingest/{ep_path}", token, body)
     return {"ok": status == 200, "status": status}
 

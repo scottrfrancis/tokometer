@@ -395,3 +395,243 @@ def test_the_page_counts_merged_prs_in_the_period():
     html = _report(con).html()
 
     assert '<div class="num">2</div><div class="lbl">PRs merged' in html
+
+
+# ---- the tool-call watch
+#
+# The watch tests use machines of their own, gpu and mac, which push nothing but heartbeats
+# and watch rows; the fleet fixtures above stay as they are.
+
+def _local(*a):
+    return dt.datetime(*a).astimezone()
+
+
+def hb_watch(host, at, on):
+    r = heartbeat(host, at)
+    r["meta"]["watch"] = on
+    return r
+
+
+def watch_row(host, run_at, counts, *, high=0, backfill=False, ts=None, **meta):
+    """What push.client sends per run: zero tokens, ts is the push time, meta.run_at the run."""
+    return rec(host, ts or run_at, harness="tokometer", provider=None, model=None, org=None,
+               sub=None, build=HUB_BUILD, source="watch", uid=f"watch:{host}:{run_at.isoformat()}",
+               run_at=run_at.isoformat(), backfill=backfill, counts=counts, high=high, **meta)
+
+
+WATCH_AT = _local(2026, 12, 3, 3, 0)        # 1h40 before NOW
+HB_AT = _local(2026, 12, 3, 4, 0)
+
+
+def _watch_report(rows):
+    return fleet.Report(fleet.load(fleet_rows() + rows), expected=EXPECTED,
+                        since=dt.date(2026, 11, 28), now=NOW, hub_build=HUB_BUILD, last_seen={})
+
+
+def _by(r):
+    return {m.host: m for m in r.machines()}
+
+
+def _watch_lines(r):
+    return [l for l in r.summary()["kata_lines"] if "Watch" in l]
+
+
+def test_a_watch_row_adds_nothing_to_the_ledger(con):
+    before = _report(con).summary()
+    rows = [watch_row("gpu", WATCH_AT, {"pipe-to-shell": 1}, high=1, ts=NOW)]
+
+    con2 = fleet.load(fleet_rows() + rows)
+    after = _report(con2).summary()
+
+    assert con2.execute("SELECT COUNT(*) FROM usage").fetchone() == con.execute(
+        "SELECT COUNT(*) FROM usage").fetchone()
+    assert con2.execute("SELECT COUNT(*) FROM usage WHERE harness='tokometer'").fetchone() == (0,)
+    assert after["yesterday"] == before["yesterday"]
+    assert after["period"] == before["period"]
+    assert _by(_report(con2))["gpu"].last_activity is None
+
+
+def test_watch_rows_land_in_their_own_table_once_per_run():
+    run = watch_row("gpu", WATCH_AT, {"upload": 2}, high=2)
+    resent = dict(run, ts=NOW, arrived_at=NOW)
+
+    con = fleet.load([run, resent])
+
+    rows = con.execute("SELECT host, run_at, backfill, counts_json, high FROM watch").fetchall()
+    assert len(rows) == 1
+    assert rows[0][0] == "gpu" and rows[0][2] == 0 and rows[0][4] == 2
+    assert json.loads(rows[0][3]) == {"upload": 2}
+
+
+def test_two_machines_with_hits_make_one_kata_line_naming_both():
+    r = _watch_report([
+        hb_watch("gpu", HB_AT, True), hb_watch("mac", HB_AT, True),
+        watch_row("mac", WATCH_AT, {"new-destination": 2, "pipe-to-shell": 1}, high=1),
+        watch_row("gpu", WATCH_AT, {"secret-read": 4}),
+    ])
+
+    assert _watch_lines(r) == [":mag: Watch: 7 new, 1 high (gpu: secret-read 4; "
+                               "mac: pipe-to-shell 1, new-destination 2)"]   # table order
+    assert _by(r)["mac"].watch == "3 new, 1 high"
+    assert _by(r)["gpu"].watch == "4 new"
+
+
+def test_the_watch_line_follows_the_token_lines_and_precedes_the_flags():
+    r = _watch_report([hb_watch("gpu", HB_AT, True), watch_row("gpu", WATCH_AT, {})])
+
+    lines = r.summary()["kata_lines"]
+
+    assert lines[2] == ":mag: Watch: 0 new"
+    assert lines[3].startswith(":warning:")
+
+
+def test_only_the_latest_run_counts_as_new():
+    earlier = _local(2026, 12, 2, 3, 0)
+    r = _watch_report([hb_watch("gpu", HB_AT, True),
+                       watch_row("gpu", earlier, {"upload": 5}, high=5),
+                       watch_row("gpu", WATCH_AT, {"upload": 1}, high=1)])
+
+    assert _by(r)["gpu"].watch == "1 new, 1 high"
+    assert ":mag: Watch: 1 new, 1 high (gpu: upload 1)" in r.summary()["kata_lines"]
+
+
+def test_the_run_time_orders_runs_not_the_push_time():
+    older, newer = _local(2026, 12, 2, 3, 0), WATCH_AT
+    r = _watch_report([hb_watch("gpu", HB_AT, True),
+                       watch_row("gpu", newer, {"upload": 1}, high=1, ts=_local(2026, 12, 3, 3, 5)),
+                       watch_row("gpu", older, {"upload": 5}, high=5, ts=_local(2026, 12, 3, 4, 0))])
+
+    assert _by(r)["gpu"].watch == "1 new, 1 high"
+
+
+def test_a_backfill_run_is_a_first_run_and_not_new():
+    r = _watch_report([hb_watch("mac", HB_AT, True),
+                       watch_row("mac", WATCH_AT, {"upload": 40}, high=40, backfill=True),
+                       hb_watch("gpu", HB_AT, True),
+                       watch_row("gpu", WATCH_AT, {"namespace": 2})])
+
+    assert _by(r)["mac"].watch == "first run"
+    assert ":mag: Watch: 2 new (gpu: namespace 2; mac: first run)" in r.summary()["kata_lines"]
+
+
+def test_a_machine_with_the_watch_off_is_left_out():
+    r = _watch_report([hb_watch("mac", HB_AT, True), watch_row("mac", WATCH_AT, {}),
+                       hb_watch("gpu", HB_AT, False)])
+
+    by = _by(r)
+
+    assert by["gpu"].watch == "off"
+    assert by["gpu"].flags == []
+    assert by["mac"].watch == "0 new"
+    assert ":mag: Watch: 0 new" in r.summary()["kata_lines"]
+
+
+def test_a_heartbeat_without_the_flag_is_off_and_no_line_appears_when_nobody_watches(con):
+    assert {m.watch for m in _report(con).machines()} == {"off"}
+    assert not any("Watch" in l for l in _report(con).summary()["kata_lines"])
+
+
+def test_a_watch_on_machine_with_no_run_for_30_hours_is_flagged_silent():
+    old = _local(2026, 12, 2, 0, 0)          # Wed, 28h40 before NOW (Thu 04:40)
+    r = _watch_report([hb_watch("gpu", HB_AT, True), watch_row("gpu", old, {"upload": 1}, high=1)])
+
+    m = _by(r)["gpu"]
+
+    assert "watch silent since Wed" in m.flags
+    assert "gpu: watch silent since Wed" in r.summary()["flags"]
+
+
+def test_a_watch_on_machine_with_no_run_at_all_is_flagged_silent():
+    r = _watch_report([hb_watch("gpu", _local(2026, 12, 1, 4, 0), True),
+                       hb_watch("gpu", HB_AT, True)])
+
+    m = _by(r)["gpu"]
+
+    assert m.watch == "no run yet"
+    assert "watch silent since Tue" in m.flags
+
+
+def test_a_recent_run_or_a_watch_off_machine_is_not_flagged_silent():
+    r = _watch_report([hb_watch("mac", HB_AT, True), watch_row("mac", WATCH_AT, {}),
+                       hb_watch("gpu", HB_AT, False)])
+
+    assert not any("watch silent" in f for m in r.machines() for f in m.flags)
+
+
+def test_the_page_has_a_watch_column():
+    r = _watch_report([hb_watch("gpu", HB_AT, True),
+                       watch_row("gpu", WATCH_AT, {"upload": 2}, high=2)])
+
+    html = r.html()
+
+    assert "<th>watch</th>" in html
+    assert "<td>2 new, 2 high</td>" in html
+
+
+# A Linux machine's 2-hourly push timer loads only flightplan.env, so its heartbeat says the
+# watch is off, and as the day's first heartbeat it is the one Beaufort keeps.
+
+def test_a_timer_heartbeat_saying_off_does_not_hide_a_fresh_run():
+    r = _watch_report([hb_watch("gpu", _local(2026, 12, 3, 2, 0), False),
+                       watch_row("gpu", WATCH_AT, {"pipe-to-shell": 1}, high=1)])
+
+    assert _by(r)["gpu"].watch == "1 new, 1 high"
+    assert _watch_lines(r) == [":mag: Watch: 1 new, 1 high (gpu: pipe-to-shell 1)"]
+
+
+def test_any_heartbeat_in_the_last_two_days_saying_on_keeps_the_watch_on():
+    r = _watch_report([hb_watch("gpu", _local(2026, 12, 2, 4, 50), True),
+                       hb_watch("gpu", _local(2026, 12, 3, 2, 0), False)])
+
+    m = _by(r)["gpu"]
+
+    assert m.watch == "no run yet"
+    assert "watch silent since Wed" in m.flags
+
+
+def test_a_heartbeat_saying_on_more_than_two_days_ago_does_not():
+    r = _watch_report([hb_watch("gpu", _local(2026, 11, 30, 4, 0), True),
+                       hb_watch("gpu", HB_AT, False)])
+
+    m = _by(r)["gpu"]
+
+    assert m.watch == "off"
+    assert not any("watch" in f for f in m.flags)
+
+
+def test_a_stale_run_reads_no_run_since_and_its_counts_are_not_new():
+    old = _local(2026, 12, 2, 0, 0)          # Wed, 28h40 before NOW
+    r = _watch_report([hb_watch("gpu", HB_AT, True), watch_row("gpu", old, {"upload": 3}, high=3),
+                       hb_watch("mac", HB_AT, True), watch_row("mac", WATCH_AT, {"namespace": 1})])
+
+    gpu = _by(r)["gpu"]
+
+    assert gpu.watch == "no run since Wed"
+    assert (gpu.watch_hits, gpu.watch_high) == ({}, 0)
+    assert _watch_lines(r) == [":mag: Watch: 1 new (mac: namespace 1)"]
+    assert "<td>no run since Wed</td>" in r.html()
+
+
+def test_failed_readers_show_in_the_column_and_the_kata_line():
+    r = _watch_report([watch_row("gpu", WATCH_AT, {"upload": 1}, high=1,
+                                 readers={"claude_code": "ok", "omp": "failed"}),
+                       watch_row("mac", WATCH_AT, {}, readers={"opencode": "failed"})])
+
+    assert _by(r)["gpu"].watch == "1 new, 1 high (omp failed)"
+    assert _by(r)["mac"].watch == "0 new (opencode failed)"
+    assert _watch_lines(r) == [":mag: Watch: 1 new, 1 high (gpu: upload 1, omp failed; "
+                               "mac: opencode failed)"]
+
+
+def test_a_first_run_with_a_failed_reader_is_one_part_of_the_kata_line():
+    r = _watch_report([watch_row("gpu", WATCH_AT, {"upload": 9}, high=9, backfill=True,
+                                 readers={"claude_code": "ok", "omp": "failed"})])
+
+    assert _by(r)["gpu"].watch == "first run (omp failed)"
+    assert _watch_lines(r) == [":mag: Watch: 0 new (gpu: first run, omp failed)"]
+
+
+def test_a_watch_row_with_malformed_readers_still_reports():
+    r = _watch_report([watch_row("gpu", WATCH_AT, {"upload": 1}, high=1, readers=["omp"])])
+
+    assert _by(r)["gpu"].watch == "1 new, 1 high"

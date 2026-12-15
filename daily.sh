@@ -40,6 +40,10 @@ if [ -f "$TOKOMETER_HOME/collectors/session_logs.py" ]; then
     || echo "[$(date)] session_logs FAILED"
 fi
 
+# 1a2. tool-call watch (opt-in): reviews the tool calls agents made. A failure
+#     here never stops the push or the report below.
+[ "${TOKOMETER_WATCH:-0}" = 1 ] && { (cd "$TOKOMETER_HOME" && "$PY" -m watch.run) && echo "[$(date)] watch ok" || echo "[$(date)] watch FAILED"; }
+
 # 1b. push to Beaufort now, so the fleet report built on the hub at 04:40 has
 #     this morning's harvest. The 2-hourly push timer keeps running as well; a
 #     row sent twice is ignored there (bronze dedups on uid). Skipped on a

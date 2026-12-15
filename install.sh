@@ -76,6 +76,28 @@ if [ -f "$SRC/schema_session_logs.sql" ]; then
     && echo "migrated: session_log_raw table"
 fi
 
+# tool-call watch: tool_flags table, the watch package and its example domain list.
+if [ -f "$SRC/schema_watch.sql" ]; then
+  ledger_sql < "$SRC/schema_watch.sql" \
+    && echo "migrated: tool_flags table"
+fi
+if [ -d "$SRC/watch" ]; then
+  mkdir -p "$TOKOMETER_HOME/watch"
+  cp "$SRC/watch/"*.py "$TOKOMETER_HOME/watch/"
+  if [ -d "$SRC/watch/readers" ]; then
+    mkdir -p "$TOKOMETER_HOME/watch/readers"
+    cp "$SRC/watch/readers/"*.py "$TOKOMETER_HOME/watch/readers/"
+  fi
+fi
+# The watch list starts as the example and is the machine's own after that: never overwritten.
+if [ -f "$SRC/watch-domains.example" ]; then
+  cp "$SRC/watch-domains.example" "$TOKOMETER_HOME/watch-domains.example"
+  if [ ! -f "$TOKOMETER_HOME/watch-domains.txt" ]; then
+    cp "$SRC/watch-domains.example" "$TOKOMETER_HOME/watch-domains.txt" \
+      && echo "created: watch-domains.txt from watch-domains.example"
+  fi
+fi
+
 # also stage the push package + session_logs collector for the flightplan path.
 # Existing tokometer installs stay valid without these (no env vars set ->
 # push.client refuses to run; session_logs collector is opt-in via cron).

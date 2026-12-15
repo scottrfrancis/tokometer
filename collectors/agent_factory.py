@@ -76,7 +76,19 @@ class _Names:
         return self.machines.get(host, host) if host else None
 
 
-def _remote_host(run: Path) -> str | None:
+def records_root() -> Path | None:
+    """The controller's records directory from TOKOMETER_AF_RECORDS, None when unset."""
+    raw = os.environ.get("TOKOMETER_AF_RECORDS", "").strip()
+    return Path(raw).expanduser() if raw else None
+
+
+def remote_streams(root: Path) -> list[Path]:
+    """Each stream.jsonl under root whose run has a remote.json beside it, sorted."""
+    return [p for p in sorted(root.glob("*/*/stream.jsonl"))
+            if (p.parent / "remote.json").is_file()]
+
+
+def remote_host(run: Path) -> str | None:
     try:
         return json.loads((run / "remote.json").read_text()).get("host")
     except (OSError, json.JSONDecodeError):
@@ -123,7 +135,7 @@ def _usage_row(msg: dict, session_id: str | None, path: Path, rig: str,
 def read_stream(path: Path, names: _Names) -> tuple[list[dict], int]:
     """(rows, events read) for one remote run's stream."""
     run = path.parent
-    machine = names.machine(_remote_host(run))
+    machine = names.machine(remote_host(run))
     session_id = None
     rows, events = [], 0
     with path.open(encoding="utf-8", errors="replace") as fh:
@@ -148,21 +160,18 @@ def read_stream(path: Path, names: _Names) -> tuple[list[dict], int]:
 
 
 def harvest() -> int:
-    raw = os.environ.get("TOKOMETER_AF_RECORDS", "").strip()
-    if not raw:
+    root = records_root()
+    if root is None:
         print(f"[{STATE_KEY}] no records directory configured (TOKOMETER_AF_RECORDS); skipping",
               file=sys.stderr)
         return 0
-    root = Path(raw).expanduser()
     names = _Names()
     state = ledger.load_state(STATE_KEY)
     seen = state.get("file_mtime", {})
     new_seen = dict(seen)
 
     rows, remote = [], 0
-    for path in sorted(root.glob("*/*/stream.jsonl")):
-        if not (path.parent / "remote.json").is_file():
-            continue
+    for path in remote_streams(root):
         remote += 1
         try:
             mtime = path.stat().st_mtime

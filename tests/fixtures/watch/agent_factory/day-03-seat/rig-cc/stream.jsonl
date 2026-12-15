@@ -1,0 +1,4 @@
+{"type":"system","subtype":"init","cwd":"/work","session_id":"sess-cc","model":"claude-fake-1"}
+{"type":"assistant","session_id":"sess-cc","uuid":"u1","timestamp":"2026-12-07T22:20:00.000Z","message":{"id":"m1","role":"assistant","model":"claude-fake-1","content":[{"type":"tool_use","id":"toolu_fake1","name":"Bash","input":{"command":"ls -la"}}]}}
+{"type":"assistant","session_id":"sess-cc","uuid":"u2","timestamp":"2026-12-07T22:20:05.000Z","message":{"id":"m2","role":"assistant","model":"claude-fake-1","content":[{"type":"tool_use","id":"toolu_fake2","name":"Edit","input":{"file_path":"/work/a.py"}}]}}
+{"type":"result","subtype":"success"}

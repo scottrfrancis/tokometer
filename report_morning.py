@@ -384,6 +384,36 @@ def hotspots(con):
     return "\n".join(L)
 
 
+def watch(con):
+    """Tool-call watch hits from the latest run; empty when the watch never ran.
+    Any failure here is one line, never a lost report."""
+    try:
+        return _watch(con)
+    except Exception as e:
+        return "## Watch: report failed: %s\n" % type(e).__name__
+
+
+def _watch(con):
+    from watch import store
+    section = store.report_section(con)
+    if section is None:
+        return ""
+    heading, listed, dest_n, top = section
+    out = ["## " + heading]
+    if listed:
+        out += ["", "| When (local) | Harness | Repo | Rule | Target | Command |",
+                "|---|---|---|---|---|---|"]
+        for r in listed:
+            cells = [store.local_when(r["ts"]), store.harness_cell(r),
+                     store.repo_of(r["cwd"]), r["rule"], r["target"] or "", r["snippet"] or ""]
+            cells = [str(c).replace("|", "\\|").replace("\n", " ") for c in cells]
+            out.append("| " + " | ".join(cells) + " |")
+    if dest_n:
+        out += ["", "New destinations from local-model sessions: %d (%s)." % (
+            dest_n, ", ".join("%s %d" % (d, n) for d, n in top))]
+    return "\n".join(out) + "\n"
+
+
 def main():
     if not os.path.exists(DB_PATH):
         sys.exit(f"no ledger at {DB_PATH}")
@@ -392,6 +422,7 @@ def main():
         f"# tokometer morning report -- {dt.datetime.now():%Y-%m-%d %H:%M}",
         "",
         advisory(con),
+        watch(con),
         claude_limits(con),
         headline(con),
         daily(con),
