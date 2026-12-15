@@ -384,6 +384,32 @@ def hotspots(con):
     return "\n".join(L)
 
 
+def watch(con):
+    """Tool-call watch hits from the latest run; empty when the watch never ran."""
+    try:
+        from watch import store
+        run_at, backfill, rows = store.latest_hits(con)
+    except sqlite3.OperationalError:
+        return ""
+    if not run_at:
+        return ""
+    heading, listed, dest_n, top = store.summarize(backfill, rows)
+    out = ["## " + heading]
+    if listed:
+        out += ["", "| When (local) | Harness | Repo | Rule | Target | Command |",
+                "|---|---|---|---|---|---|"]
+        for r in listed:
+            cells = [store.local_when(r["ts"]),
+                     r["harness"] + (" (local)" if r["local_model"] else ""),
+                     store.repo_of(r["cwd"]), r["rule"], r["target"] or "", r["snippet"] or ""]
+            cells = [str(c).replace("|", "\\|").replace("\n", " ") for c in cells]
+            out.append("| " + " | ".join(cells) + " |")
+    if dest_n:
+        out += ["", "New destinations from local-model sessions: %d (%s)." % (
+            dest_n, ", ".join("%s %d" % (d, n) for d, n in top))]
+    return "\n".join(out) + "\n"
+
+
 def main():
     if not os.path.exists(DB_PATH):
         sys.exit(f"no ledger at {DB_PATH}")
@@ -392,6 +418,7 @@ def main():
         f"# tokometer morning report -- {dt.datetime.now():%Y-%m-%d %H:%M}",
         "",
         advisory(con),
+        watch(con),
         claude_limits(con),
         headline(con),
         daily(con),

@@ -961,6 +961,35 @@ table.stats th.r{text-align:right}
 """
 
 
+def watch_html(con):
+    """Tool-call watch hits from the latest run; empty when the watch never ran."""
+    try:
+        from watch import store
+        run_at, backfill, rows = store.latest_hits(con)
+    except sqlite3.OperationalError:
+        return ""
+    if not run_at:
+        return ""
+    esc = htmllib.escape
+    heading, listed, dest_n, top = store.summarize(backfill, rows)
+    out = f'<h2 style="font-size:15px;margin:18px 0 8px">{esc(heading)}</h2>'
+    if listed:
+        trs = "".join(
+            "<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td><code>%s</code></td></tr>"
+            % tuple(esc(str(c)) for c in (
+                store.local_when(r["ts"]),
+                r["harness"] + (" (local)" if r["local_model"] else ""),
+                store.repo_of(r["cwd"]), r["rule"], r["target"] or "", r["snippet"] or ""))
+            for r in listed)
+        out += ('<table class="stats"><thead><tr><th>When (local)</th><th>harness</th>'
+                '<th>repo</th><th>rule</th><th>target</th><th>command</th></tr></thead>'
+                f'<tbody>{trs}</tbody></table>')
+    if dest_n:
+        dests = ", ".join("%s %d" % (d, n) for d, n in top)
+        out += f'<p class="sub">New destinations from local-model sessions: {dest_n} ({esc(dests)}).</p>'
+    return out
+
+
 def build(con):
     now = dt.datetime.now()
     if IS_MONTH:
@@ -972,7 +1001,7 @@ def build(con):
     else:
         title = "tokometer morning report"
         sub = f"{now:%A, %B %d %Y &middot; %H:%M} &middot; month-to-date"
-        top = advisory_html(con) + price_advisory()
+        top = advisory_html(con) + price_advisory() + watch_html(con)
     return f"""<!doctype html><html><head><meta charset="utf-8">
 <title>{title}</title><style>{CSS}</style></head><body>
 <h1>{title}</h1>

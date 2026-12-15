@@ -80,3 +80,54 @@ def latest_run(con: sqlite3.Connection) -> Optional[Tuple[str, bool]]:
     if row is None:
         return None
     return row[0], bool(row[1])
+
+
+_RANK = {"high": 0, "medium": 1, "low": 2}
+
+
+def latest_hits(con: sqlite3.Connection) -> Tuple[str, bool, List[sqlite3.Row]]:
+    """The latest run's time, its backfill flag and its hits, high severity first.
+
+    Returns ("", False, []) when no run has happened. Raises sqlite3.OperationalError
+    when tool_flags doesn't exist; the reports catch that and show nothing.
+    """
+    run = latest_run(con)
+    if run is None:
+        return "", False, []
+    run_at, backfill = run
+    cur = con.cursor()
+    cur.row_factory = sqlite3.Row
+    rows = cur.execute("SELECT * FROM tool_flags WHERE run_at = ? ORDER BY ts", (run_at,)).fetchall()
+    rows.sort(key=lambda r: _RANK.get(r["severity"], 3))
+    return run_at, backfill, rows
+
+
+def local_when(ts: str) -> str:
+    """A stored UTC timestamp as local `%m-%d %H:%M`; the raw text if it doesn't parse."""
+    import datetime as dt
+    try:
+        t = dt.datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        if t.tzinfo is None:
+            t = t.replace(tzinfo=dt.timezone.utc)
+        return t.astimezone().strftime("%m-%d %H:%M")
+    except (ValueError, AttributeError):
+        return str(ts)
+
+
+def summarize(backfill: bool, rows: List[sqlite3.Row]):
+    """(heading, rows to list, new-destination total, top five (domain, count))."""
+    from collections import Counter
+    listed = [r for r in rows if r["rule"] != "new-destination"]
+    dests = Counter(r["target"] for r in rows if r["rule"] == "new-destination")
+    high = sum(1 for r in rows if r["severity"] == "high")
+    if backfill:
+        heading = "Watch: first run, %d hits across all history" % len(rows)
+    else:
+        heading = "Watch: %d new since yesterday's report" % len(rows)
+        if high:
+            heading += ", %d high" % high
+    return heading, listed, sum(dests.values()), dests.most_common(5)
+
+
+def repo_of(cwd: Optional[str]) -> str:
+    return Path(cwd).name if cwd else ""
