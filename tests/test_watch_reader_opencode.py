@@ -123,3 +123,64 @@ def test_incremental_on_rowid(env):
 def test_missing_database_yields_nothing(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENCODE_DB", str(tmp_path / "nope.db"))
     assert list(read({}, "studio")) == []
+
+
+def _pending(pid, tool="read", status="pending", updated=None, rowid_hint=None):
+    data = {"type": "tool", "tool": tool, "callID": "call_" + pid,
+            "state": {"status": status, "input": {}, "time": {"start": 1796000000000}}}
+    now = updated if updated is not None else int(__import__("time").time() * 1000)
+    return (pid, "msg_fake1", "ses_fake1", now, now, json.dumps(data))
+
+
+def _complete(db, pid, inp, tool="read"):
+    con = sqlite3.connect(str(db))
+    data = {"type": "tool", "tool": tool, "callID": "call_" + pid,
+            "state": {"status": "completed", "input": inp, "time": {"start": 1796000000000}}}
+    con.execute("UPDATE part SET data=? WHERE id=?", (json.dumps(data), pid))
+    con.commit()
+    con.close()
+
+
+def _insert(db, *rows):
+    con = sqlite3.connect(str(db))
+    con.executemany("INSERT INTO part VALUES (?,?,?,?,?,?)", rows)
+    con.commit()
+    con.close()
+
+
+def test_pending_part_is_read_once_when_it_completes(env):
+    state = {}
+    list(read(state, "studio"))
+    _insert(env, _pending("prt_10"))
+    assert list(read(state, "studio")) == []
+    _complete(env, "prt_10", {"filePath": "/w/repo/late"})
+    got = [c.record_key for c in read(state, "studio")]
+    got += [c.record_key for c in read(state, "studio")]
+    assert got == ["prt_10"]
+
+
+def test_completed_part_after_pending_is_emitted_and_pending_follows(env):
+    state = {}
+    list(read(state, "studio"))
+    _insert(env, _pending("prt_10"), _tool("prt_11", "read", {"filePath": "/w/a"}))
+    assert [c.record_key for c in read(state, "studio")] == ["prt_11"]
+    assert [c.record_key for c in read(state, "studio")] == []
+    _complete(env, "prt_10", {"filePath": "/w/b"})
+    assert [c.record_key for c in read(state, "studio")] == ["prt_10"]
+    assert list(read(state, "studio")) == []
+
+
+def test_orphaned_running_part_does_not_block(env):
+    state = {}
+    list(read(state, "studio"))
+    _insert(env, _pending("prt_10", status="running", updated=1000),
+            _tool("prt_11", "read", {"filePath": "/w/a"}))
+    assert [c.record_key for c in read(state, "studio")] == ["prt_11"]
+    _insert(env, _tool("prt_12", "read", {"filePath": "/w/b"}))
+    assert [c.record_key for c in read(state, "studio")] == ["prt_12"]
+
+
+def test_edit_and_write_parts_are_not_reads(env):
+    _insert(env, _tool("prt_20", "edit", {"filePath": "/w/repo/.env", "newString": "x"}),
+            _tool("prt_21", "write", {"filePath": "/w/repo/.env", "content": "x"}))
+    assert not [c for c in read({}, "studio") if c.record_key in ("prt_20", "prt_21")]

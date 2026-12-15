@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import time
 from datetime import datetime, timezone
 from typing import Iterator, Optional
 
@@ -34,7 +35,11 @@ _KEYS = {
     "fetch": ("fetch", "url"),
     "read": ("read", "filePath"),
 }
-_FALLBACK = (("command", "shell"), ("url", "fetch"), ("filePath", "read"), ("path", "read"))
+_FALLBACK = (("command", "shell"), ("url", "fetch"))
+# Tools that write or search never become reads or fetches.
+_NEVER = {"edit", "write", "patch", "multiedit", "apply_patch", "glob", "grep", "list", "task"}
+_TERMINAL = ("completed", "error")
+STALE_MS = 24 * 3600 * 1000   # a part untouched this long no longer holds the watermark
 
 
 def _kind_text(tool: str, inp: dict) -> Optional[tuple]:
@@ -42,9 +47,11 @@ def _kind_text(tool: str, inp: dict) -> Optional[tuple]:
     if spec is not None:
         text = inp.get(spec[1])
         return (spec[0], text) if isinstance(text, str) and text else None
+    if tool in _NEVER:
+        return None
     for key, kind in _FALLBACK:
         text = inp.get(key)
-        if isinstance(text, str) and text and tool not in ("glob", "grep", "list"):
+        if isinstance(text, str) and text:
             return kind, text
     return None
 
@@ -97,7 +104,7 @@ def read(state: dict, machine: str) -> Iterator[ToolCall]:
         try:
             con.execute("PRAGMA busy_timeout = 30000;")
             rows = con.execute(
-                "SELECT p.rowid, p.id, p.session_id, p.time_created, p.data, "
+                "SELECT p.rowid, p.id, p.session_id, p.time_created, p.data, p.time_updated, "
                 "m.data, s.directory FROM part p "
                 "LEFT JOIN message m ON m.id = p.message_id "
                 "LEFT JOIN session s ON s.id = p.session_id "
@@ -108,12 +115,29 @@ def read(state: dict, machine: str) -> Iterator[ToolCall]:
         return
     calls = []
     high = last
-    for rowid, pid, sid, created, pdata, mdata, directory in rows:
-        high = max(high, rowid)
+    now_ms = int(time.time() * 1000)
+    held = False
+    emitted = set(state.setdefault("emitted", {}).get(db, []))
+    new_emitted = set()
+    for rowid, pid, sid, created, pdata, updated, mdata, directory in rows:
         part = _json(pdata)
         if part.get("type") != "tool":
+            if not held:
+                high = rowid
             continue
         st = part.get("state") if isinstance(part.get("state"), dict) else {}
+        if st.get("status") not in _TERMINAL:
+            if not held and now_ms - int(updated or created or 0) < STALE_MS:
+                held = True
+            elif not held:
+                high = rowid
+            continue
+        if not held:
+            high = rowid
+        else:
+            new_emitted.add(pid)
+        if pid in emitted:
+            continue
         inp = st.get("input") if isinstance(st.get("input"), dict) else {}
         kt = _kind_text(str(part.get("tool") or ""), inp)
         if kt is None:
@@ -126,4 +150,5 @@ def read(state: dict, machine: str) -> Iterator[ToolCall]:
             local_model=msg.get("providerID") in local, kind=kt[0], text=kt[1],
             source_file=db, record_key=str(pid)))
     state["rowid"][db] = high
+    state["emitted"][db] = sorted(new_emitted)
     yield from calls
