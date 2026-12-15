@@ -256,8 +256,8 @@ files and namespace tricks such as `unshare`. For sessions on a local model it a
 call to each new destination. The first run seeds what it has seen and reports only the rules above.
 
 Two plain-text lists live in `~/.tokometer/`, one domain per line with `#` comments:
-`watch-allow.txt` for destinations to ignore and `watch-domains.txt` for domains to flag (copy
-`watch-domains.example` to start). Loopback, `*.local` names and private and Tailscale
+`watch-allow.txt` for destinations to ignore and `watch-domains.txt` for domains to flag
+(`install.sh` creates it from `watch-domains.example` and never overwrites it). Loopback, `*.local` names and private and Tailscale
 (100.64.0.0/10) addresses count as your network. Tailscale `*.ts.net` names do not, because a Funnel
 name is reachable from the internet: put your own tailnet name, such as `tail1234.ts.net`, in
 `watch-allow.txt`. Commands never leave the machine: hits are stored in the local

@@ -84,14 +84,18 @@ fi
 if [ -d "$SRC/watch" ]; then
   mkdir -p "$TOKOMETER_HOME/watch"
   cp "$SRC/watch/"*.py "$TOKOMETER_HOME/watch/"
-  # readers/ arrives in a later change; copy it only when present.
   if [ -d "$SRC/watch/readers" ]; then
     mkdir -p "$TOKOMETER_HOME/watch/readers"
     cp "$SRC/watch/readers/"*.py "$TOKOMETER_HOME/watch/readers/"
   fi
 fi
+# The watch list starts as the example and is the machine's own after that: never overwritten.
 if [ -f "$SRC/watch-domains.example" ]; then
   cp "$SRC/watch-domains.example" "$TOKOMETER_HOME/watch-domains.example"
+  if [ ! -f "$TOKOMETER_HOME/watch-domains.txt" ]; then
+    cp "$SRC/watch-domains.example" "$TOKOMETER_HOME/watch-domains.txt" \
+      && echo "created: watch-domains.txt from watch-domains.example"
+  fi
 fi
 
 # also stage the push package + session_logs collector for the flightplan path.

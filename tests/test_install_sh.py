@@ -346,3 +346,18 @@ def test_install_copies_watch_readers_when_present(tmp_path):
         probe.unlink()
         if made:
             readers.rmdir()
+
+
+def test_install_creates_the_watch_list_once_and_never_overwrites_it(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    result, tokometer_home = _run_install(tmp_path / "a", uname_override="Linux")
+    assert result.returncode == 0, result.stderr
+    watched = tokometer_home / "watch-domains.txt"
+    assert watched.read_text() == (REPO_ROOT / "watch-domains.example").read_text()
+
+    watched.write_text("# mine\nexample.org\n")
+    result, _ = _run_install(tmp_path / "b", uname_override="Linux",
+                             extra_env={"TOKOMETER_HOME": str(tokometer_home)})
+    assert result.returncode == 0, result.stderr
+    assert watched.read_text() == "# mine\nexample.org\n"
