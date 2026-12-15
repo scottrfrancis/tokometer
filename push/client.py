@@ -567,18 +567,21 @@ def watch_row(con: sqlite3.Connection, now: dt.datetime | None = None) -> dict |
 
 
 def _watch_rows(db_path: Path | None, now: dt.datetime | None) -> list[dict]:
-    """The latest run's row as a list, empty when there is none or the ledger
-    has no tool_flags table yet (a machine that has not re-run install.sh)."""
-    db_path = db_path or DB_PATH
-    if not Path(db_path).exists():
+    """The latest run's row as a list, or [] when the watch is off, has not
+    run, or anything about it fails (no tool_flags table yet, a missing
+    watch/ package, an unreadable state file). The heartbeat must always go."""
+    if os.environ.get("TOKOMETER_WATCH") != "1":
         return []
     try:
+        db_path = db_path or DB_PATH
+        if not Path(db_path).exists():
+            return []
         con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=30)
         try:
             row = watch_row(con, now)
         finally:
             con.close()
-    except sqlite3.Error:
+    except Exception:
         return []
     return [row] if row else []
 

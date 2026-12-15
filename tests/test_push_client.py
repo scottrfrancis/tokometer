@@ -720,13 +720,62 @@ def test_heartbeat_says_whether_the_watch_is_on(monkeypatch):
 
 def test_send_heartbeat_adds_the_watch_row(mock_ingest, tmp_tokometer, monkeypatch):
     monkeypatch.setenv("TOKOMETER_HOST", "studio")
+    monkeypatch.setenv("TOKOMETER_WATCH", "1")
     _watch_ledger(tmp_tokometer, [("2026-12-15T10:00:00Z", [("upload", "high")])]).close()
     pc.send_heartbeat(ingest_url=mock_ingest.url, token="t", db_path=tmp_tokometer / "ledger.db")
     ((_, body),) = mock_ingest.requests
     assert [r["meta"]["source"] for r in body["rows"]] == ["heartbeat", "watch"]
+    text = json.dumps(body)
+    for leaked in (SECRET_CMD, SECRET_PATH, SECRET_HOST):
+        assert leaked not in text
 
 
-def test_send_heartbeat_survives_a_ledger_without_tool_flags(mock_ingest, tmp_tokometer):
+def test_no_watch_row_is_sent_while_the_watch_is_off(mock_ingest, tmp_tokometer, monkeypatch):
+    monkeypatch.delenv("TOKOMETER_WATCH", raising=False)
+    _watch_ledger(tmp_tokometer, [("2026-12-15T10:00:00Z", [("upload", "high")])]).close()
+    pc.send_heartbeat(ingest_url=mock_ingest.url, token="t", db_path=tmp_tokometer / "ledger.db")
+    ((_, body),) = mock_ingest.requests
+    assert [r["meta"]["source"] for r in body["rows"]] == ["heartbeat"]
+
+
+def test_a_failing_watch_import_still_lets_the_heartbeat_go(mock_ingest, tmp_tokometer, monkeypatch):
+    import builtins
+    real = builtins.__import__
+
+    def fake(name, *a, **k):
+        if name == "watch":
+            raise ImportError("no watch here")
+        return real(name, *a, **k)
+
+    monkeypatch.setenv("TOKOMETER_WATCH", "1")
+    _watch_ledger(tmp_tokometer, [("2026-12-15T10:00:00Z", [("upload", "high")])]).close()
+    monkeypatch.setattr(builtins, "__import__", fake)
+    out = pc.send_heartbeat(ingest_url=mock_ingest.url, token="t",
+                            db_path=tmp_tokometer / "ledger.db")
+    monkeypatch.undo()
+    ((_, body),) = mock_ingest.requests
+    assert out["ok"] is True
+    assert [r["meta"]["source"] for r in body["rows"]] == ["heartbeat"]
+
+
+def test_an_unreadable_state_file_still_lets_the_heartbeat_go(mock_ingest, tmp_tokometer, monkeypatch):
+    from lib import ledger
+
+    def boom(_key):
+        raise OSError("state unreadable")
+
+    monkeypatch.setenv("TOKOMETER_WATCH", "1")
+    monkeypatch.setattr(ledger, "load_state", boom)
+    _watch_ledger(tmp_tokometer, [("2026-12-15T10:00:00Z", [("upload", "high")])]).close()
+    out = pc.send_heartbeat(ingest_url=mock_ingest.url, token="t",
+                            db_path=tmp_tokometer / "ledger.db")
+    ((_, body),) = mock_ingest.requests
+    assert out["ok"] is True
+    assert [r["meta"]["source"] for r in body["rows"]] == ["heartbeat"]
+
+
+def test_send_heartbeat_survives_a_ledger_without_tool_flags(mock_ingest, tmp_tokometer, monkeypatch):
+    monkeypatch.setenv("TOKOMETER_WATCH", "1")
     con = sqlite3.connect(str(tmp_tokometer / "ledger.db"))
     con.execute("DROP TABLE tool_flags")
     con.commit()
