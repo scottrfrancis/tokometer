@@ -25,3 +25,20 @@ def test_load_domain_list_skips_comments(tmp_path):
     p.write_text("# watch\naliyuncs.com\n\n Example.ORG \n")
     assert load_domain_list(p) == {"aliyuncs.com", "example.org"}
     assert load_domain_list(tmp_path / "missing.txt") == set()
+
+
+def test_malformed_hosts_never_raise_and_are_not_lan():
+    for h in ("a]b", "a:b:c", "[bad", "a/b", "a b", "user@host", "", "2001:db8::1"):
+        assert is_lan_host(h) is False, h
+
+
+def test_port_suffix_is_stripped():
+    assert is_lan_host("studio.local:8080")
+    assert is_lan_host("dev:8080")
+    assert not is_lan_host("github.com:8080")
+
+
+def test_loopback_v6_bare_and_bracketed():
+    assert is_lan_host("::1")
+    assert is_lan_host("[::1]")
+    assert is_lan_host("[::1]:8080")

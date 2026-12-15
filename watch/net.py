@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import ipaddress
+import re
 from pathlib import Path
 from typing import Set
 
 from collectors.omp import is_self_hosted
 
+_DOC_V6 = ipaddress.ip_network("2001:db8::/32")
 _SLD = {"co", "com", "net", "org", "ac", "gov", "edu"}
 
 
@@ -29,12 +31,30 @@ def registered_domain(host: str) -> str:
 
 
 def is_lan_host(host: str) -> bool:
-    host = host.strip().strip("[]").lower()
-    if not host:
+    host = host.strip().lower()
+    if not host or any(c in host for c in "/@ \t\r\n\\"):
+        return False
+    if host.startswith("["):
+        end = host.find("]")
+        if end < 0 or host[end + 1:] and not re.fullmatch(r":\d+", host[end + 1:]):
+            return False
+        host = host[1:end]
+    elif host.count(":") == 1:
+        host, port = host.split(":")
+        if not port.isdigit():
+            return False
+    if "[" in host or "]" in host:
         return False
     if ":" in host:
+        if not _is_ip(host):
+            return False
+        if ipaddress.ip_address(host) in _DOC_V6:
+            return False  # documentation range, not a LAN address
         host = "[%s]" % host
-    return is_self_hosted("http://%s" % host)
+    try:
+        return is_self_hosted("http://%s" % host)
+    except ValueError:
+        return False
 
 
 def load_domain_list(path: Path) -> Set[str]:
