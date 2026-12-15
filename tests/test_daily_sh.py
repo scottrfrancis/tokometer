@@ -39,14 +39,20 @@ def _stub_install(home: Path, trace: Path, *, push_env: bool) -> Path:
     return th
 
 
-def _run_daily(tmp_path: Path, *, push_env: bool) -> list[str]:
+def _run_daily(tmp_path: Path, *, push_env: bool, watch: bool = False) -> list[str]:
     home = tmp_path / "home"
     trace = tmp_path / "trace"
     th = _stub_install(home, trace, push_env=push_env)
+    extra = {}
+    if watch:
+        (th / "watch").mkdir()
+        (th / "watch" / "__init__.py").write_text("")
+        (th / "watch" / "run.py").write_text(STEP.format(name="watch"))
+        extra["TOKOMETER_WATCH"] = "1"
     result = subprocess.run(
         ["/bin/bash", str(th / "daily.sh")],
         env={"HOME": str(home), "TOKOMETER_HOME": str(th), "TRACE": str(trace),
-             "PATH": os.environ["PATH"]},
+             "PATH": os.environ["PATH"], **extra},
         capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr
     return trace.read_text().split("\n")[:-1] if trace.exists() else []
@@ -65,6 +71,19 @@ def test_daily_skips_the_push_on_a_machine_without_push_config(tmp_path):
 
     assert not [s for s in steps if s.startswith("push")], steps
     assert "harvest" in steps
+
+
+def test_watch_runs_between_session_logs_and_push_when_enabled(tmp_path):
+    steps = _run_daily(tmp_path, push_env=True, watch=True)
+
+    push = steps.index("push http://hub.invalid:7321")
+    assert steps.index("session_logs") < steps.index("watch") < push, steps
+
+
+def test_watch_does_not_run_by_default(tmp_path):
+    steps = _run_daily(tmp_path, push_env=True)
+
+    assert "watch" not in steps, steps
 
 
 def _run_daily_report(tmp_path: Path, *, fleet_hub: bool, darwin: bool) -> tuple[str, list[str]]:

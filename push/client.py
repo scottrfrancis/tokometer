@@ -185,7 +185,7 @@ def _installed_build() -> str | None:
         return None
 
 
-def _host() -> str:
+def host() -> str:
     """Canonical host identity stamped onto every pushed row.
 
     Warehouse rows are grouped by this string, so it must be stable and
@@ -236,6 +236,8 @@ class PushResult:
             "quarantined": self.quarantined, "error": self.error,
         }
 
+
+_host = host
 
 def _post(url: str, token: str, body: dict, timeout: int = 30) -> tuple[int, dict]:
     data = json.dumps(body).encode("utf-8")
