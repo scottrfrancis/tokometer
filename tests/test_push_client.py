@@ -685,7 +685,8 @@ def test_watch_row_carries_counts_by_rule_and_the_high_total(tmp_tokometer, monk
     assert [row[k] for k in ("input_tokens", "output_tokens", "cache_read", "cache_write")] == [0] * 4
     assert row["meta"] == {"source": "watch", "confidence": "exact",
                            "run_at": "2026-12-15T10:00:00Z", "backfill": False,
-                           "counts": {"upload": 2, "metadata": 1, "namespace": 1}, "high": 3}
+                           "counts": {"upload": 2, "metadata": 1, "namespace": 1}, "high": 3,
+                           "readers": {}}
     assert set(row) <= BEAUFORT_USAGE_FIELDS
 
 
@@ -730,12 +731,61 @@ def test_send_heartbeat_adds_the_watch_row(mock_ingest, tmp_tokometer, monkeypat
         assert leaked not in text
 
 
-def test_no_watch_row_is_sent_while_the_watch_is_off(mock_ingest, tmp_tokometer, monkeypatch):
+def test_any_push_sends_the_latest_run_without_the_env_flag(mock_ingest, tmp_tokometer, monkeypatch):
+    # The Linux push timer loads only flightplan.env, so TOKOMETER_WATCH is unset there.
     monkeypatch.delenv("TOKOMETER_WATCH", raising=False)
     _watch_ledger(tmp_tokometer, [("2026-12-15T10:00:00Z", [("upload", "high")])]).close()
     pc.send_heartbeat(ingest_url=mock_ingest.url, token="t", db_path=tmp_tokometer / "ledger.db")
     ((_, body),) = mock_ingest.requests
+    assert [r["meta"]["source"] for r in body["rows"]] == ["heartbeat", "watch"]
+
+
+def test_no_watch_row_is_sent_before_the_first_run(mock_ingest, tmp_tokometer, monkeypatch):
+    monkeypatch.delenv("TOKOMETER_WATCH", raising=False)
+    pc.send_heartbeat(ingest_url=mock_ingest.url, token="t", db_path=tmp_tokometer / "ledger.db")
+    ((_, body),) = mock_ingest.requests
     assert [r["meta"]["source"] for r in body["rows"]] == ["heartbeat"]
+
+
+def test_heartbeat_says_on_while_a_run_is_recorded_within_two_days(tmp_tokometer, monkeypatch):
+    import datetime as dt
+    from watch import store
+    monkeypatch.delenv("TOKOMETER_WATCH", raising=False)
+    now = dt.datetime(2026, 12, 15, 2, 0, tzinfo=dt.timezone.utc)
+    assert pc.heartbeat_row(now)["meta"]["watch"] is False
+    store.record_run("2026-12-13T04:00:00Z", False, 0)          # 46 h before
+    assert pc.heartbeat_row(now)["meta"]["watch"] is True
+    store.record_run("2026-12-12T23:00:00Z", False, 0)          # 51 h before
+    assert pc.heartbeat_row(now)["meta"]["watch"] is False
+
+
+def test_watch_row_names_each_readers_status_and_nothing_else(tmp_tokometer, monkeypatch):
+    from lib import ledger
+    from watch import store
+    monkeypatch.setenv("TOKOMETER_HOST", "box")
+    con = _watch_ledger(tmp_tokometer, [("2026-12-15T10:00:00Z", [("upload", "high")])])
+    store.record_run("2026-12-15T10:00:00Z", False, 1, {"claude_code": "ok", "omp": "failed"})
+    assert pc.watch_row(con)["meta"]["readers"] == {"claude_code": "ok", "omp": "failed"}
+    state = ledger.load_state("watch")
+    state["readers"] = {"omp": "failed", SECRET_PATH: "failed", "opencode": SECRET_HOST}
+    ledger.save_state("watch", state)
+    text = json.dumps(pc.watch_row(con))
+    assert pc.watch_row(con)["meta"]["readers"] == {"omp": "failed"}
+    assert SECRET_PATH not in text and SECRET_HOST not in text
+
+
+def test_watch_row_does_not_count_a_readers_first_read_as_new(tmp_tokometer, monkeypatch):
+    from watch import store
+    con = _watch_ledger(tmp_tokometer, [("2026-12-15T10:00:00Z", [("upload", "high")])])
+    for i in range(3):
+        _flag(con, f"old-{i}", "pipe-to-shell", "high", "2026-12-15T10:00:00Z", backfill=1)
+    con.commit()
+    store.record_run("2026-12-15T10:00:00Z", False, 4)
+    meta = pc.watch_row(con)["meta"]
+    assert (meta["counts"], meta["high"]) == ({"upload": 1}, 1)
+    store.record_run("2026-12-15T10:00:00Z", True, 4)            # a first run counts all
+    meta = pc.watch_row(con)["meta"]
+    assert (meta["counts"], meta["high"]) == ({"upload": 1, "pipe-to-shell": 3}, 4)
 
 
 def test_a_failing_watch_import_still_lets_the_heartbeat_go(mock_ingest, tmp_tokometer, monkeypatch):
