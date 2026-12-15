@@ -29,16 +29,19 @@ import json
 import os
 import shutil
 import sqlite3
-from datetime import datetime, timezone
 from typing import Iterator, Optional
 
 from collectors import omp
 from collectors import openclaw as collector
 from watch.model import ToolCall
+from watch.readers._util import iso_ms
 from watch.readers._jsonl import changed_files
 
 HARNESS = collector.HARNESS
 
+# the decoder shells out to zstd with a timeout; the exception is reached through
+# its module so watch/ imports no subprocess
+_TIMEOUT = collector.subprocess.TimeoutExpired
 _WRAPPERS = ("dispatch_action", "tool_call")
 _KEYS = {"exec": ("shell", "command"), "read": ("read", "path")}
 
@@ -86,14 +89,6 @@ def _kind_text(name: str, args: dict) -> Optional[tuple]:
     return spec[0], text, workdir if isinstance(workdir, str) and workdir else None
 
 
-def _iso(ms) -> str:
-    try:
-        dt = datetime.fromtimestamp(int(ms) / 1000.0, tz=timezone.utc)
-    except (TypeError, ValueError, OverflowError, OSError):
-        return ""
-    return dt.strftime("%Y-%m-%dT%H:%M:%S.") + "%03dZ" % (dt.microsecond // 1000)
-
-
 def _event(raw) -> dict:
     try:
         o = json.loads(raw)
@@ -116,7 +111,7 @@ def _calls(event: dict, created_ms, cwd: Optional[str], session_id: Optional[str
         if kt is None:
             continue
         yield ToolCall(
-            ts=event.get("timestamp") or _iso(created_ms), machine=machine, harness=HARNESS,
+            ts=event.get("timestamp") or iso_ms(created_ms), machine=machine, harness=HARNESS,
             session_id=session_id, cwd=kt[2] or cwd, model=msg.get("model") or None,
             local_model=msg.get("provider") in local, kind=kt[0], text=kt[1],
             source_file=source, record_key=str(blk["id"]))
@@ -138,6 +133,8 @@ def _body(event_json, event_zstd, can_decode: bool):
         return collector.decompress(bytes(event_zstd))
     except collector.DecodeError:
         return ""
+    except _TIMEOUT:
+        return None          # transient: hold the watermark and retry
 
 
 def _read_db(db: str, state: dict, machine: str) -> Iterator[ToolCall]:
@@ -149,29 +146,25 @@ def _read_db(db: str, state: dict, machine: str) -> Iterator[ToolCall]:
         con = sqlite3.connect("file:%s?mode=ro" % db, uri=True, timeout=30)
     except sqlite3.Error:
         return
-    calls = []
-    high = last
     cwds: dict = {}
     try:
         con.execute("PRAGMA busy_timeout = 30000;")
-        rows = con.execute(
+        cur = con.execute(
             "SELECT rowid, session_id, event_json, event_zstd, created_at "
-            "FROM transcript_events WHERE rowid > ? ORDER BY rowid", (last,)).fetchall()
-        for rowid, sid, ej, ez, created in rows:
+            "FROM transcript_events WHERE rowid > ? ORDER BY rowid", (last,))
+        for rowid, sid, ej, ez, created in cur:
             raw = _body(ej, ez, can_decode)
             if raw is None:      # no decoder: hold the watermark for a later run
                 break
-            high = rowid
             ev = _event(raw) if raw else {}
             if sid not in cwds:
                 cwds[sid] = _session_cwd(con, sid, can_decode)
-            calls.extend(_calls(ev, created, cwds[sid], sid, machine, local, db))
+            yield from _calls(ev, created, cwds[sid], sid, machine, local, db)
+            rowids[db] = rowid   # advanced once the row's calls are handed over
     except sqlite3.Error:
         return
     finally:
         con.close()
-    rowids[db] = high
-    yield from calls
 
 
 def _session_cwd(con, sid, can_decode: bool) -> Optional[str]:
@@ -186,7 +179,9 @@ def _session_cwd(con, sid, can_decode: bool) -> Optional[str]:
 
 
 def _archive_calls(path: str, machine: str, local: set) -> Iterator[ToolCall]:
-    text = collector.decompress(open(path, "rb").read()).decode("utf-8", "replace")
+    with open(path, "rb") as fh:
+        blob = fh.read()
+    text = collector.decompress(blob).decode("utf-8", "replace")
     session_id = os.path.basename(path).split(".")[0]
     cwd = None
     for line in text.split("\n"):
@@ -219,7 +214,7 @@ def read(state: dict, machine: str) -> Iterator[ToolCall]:
         agent_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(path))), "agent")
         try:
             calls = list(_archive_calls(path, machine, _local_providers(agent_dir)))
-        except (OSError, collector.DecodeError):
+        except (OSError, collector.DecodeError, _TIMEOUT):
             failed.append(path)
             continue
         yield from calls

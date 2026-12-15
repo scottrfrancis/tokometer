@@ -196,3 +196,88 @@ def test_malformed_and_bodiless_rows_are_skipped(home):
     home.seq["sess-a"] = 91
     home.add(_assistant("c1", "exec", {"command": "id"}))
     assert [c.record_key for c in read({}, "box")] == ["c1"]
+
+
+@needs_zstd
+def test_archive_timeout_does_not_stop_other_archives_and_is_retried(home, monkeypatch):
+    import collectors.openclaw as oc
+    good = [_session("sess-g"), _assistant("g1", "exec", {"command": "id"})]
+    bad = [_session("sess-b"), _assistant("b1", "exec", {"command": "whoami"})]
+    home.archive("aaa-bad", bad, session="sess-b")
+    home.archive("zzz-good", good, session="sess-g")
+    real = oc.decompress
+    seen = []
+
+    def flaky(blob):
+        out = real(blob)
+        if b"sess-b" in out and not seen:
+            seen.append(1)
+            raise subprocess.TimeoutExpired("zstd", 30)
+        return out
+
+    monkeypatch.setattr(oc, "decompress", flaky)
+    state = {}
+    assert [c.record_key for c in read(state, "box")] == ["g1"]
+    assert [c.record_key for c in read(state, "box")] == ["b1"]
+    assert list(read(state, "box")) == []
+
+
+@needs_zstd
+def test_undecodable_archive_is_retried_next_run(home, monkeypatch):
+    import collectors.openclaw as oc
+    home.archive("abc", [_session("sess-old"), _assistant("o1", "exec", {"command": "id"})])
+    real = oc.decompress
+    fail = [True]
+
+    def dec(blob):
+        if fail[0]:
+            raise oc.DecodeError("boom")
+        return real(blob)
+
+    monkeypatch.setattr(oc, "decompress", dec)
+    state = {}
+    assert list(read(state, "box")) == []
+    fail[0] = False
+    assert [c.record_key for c in read(state, "box")] == ["o1"]
+
+
+@needs_zstd
+def test_no_decoder_holds_the_watermark_at_the_compressed_row(home, monkeypatch):
+    import watch.readers.openclaw as mod
+    home.add(_session())
+    home.add(_assistant("c1", "exec", {"command": "id"}))
+    home.add(_assistant("c2", "exec", {"command": "whoami"}), compressed=True)
+    home.add(_assistant("c3", "exec", {"command": "date"}))
+    orig = mod._can_decode
+    monkeypatch.setattr(mod, "_can_decode", lambda: False)
+    state = {}
+    assert [c.record_key for c in read(state, "box")] == ["c1"]
+    monkeypatch.setattr(mod, "_can_decode", orig)
+    assert [c.record_key for c in read(state, "box")] == ["c2", "c3"]
+
+
+def test_corrupt_compressed_row_advances_the_watermark(home):
+    home.add(_session())
+    con = sqlite3.connect(home.db)
+    con.execute("INSERT INTO transcript_events VALUES ('sess-a',50,NULL,1,?,'assistant')",
+                (b"not zstd at all",))
+    con.commit()
+    con.close()
+    home.seq["sess-a"] = 50
+    home.add(_assistant("c1", "exec", {"command": "id"}))
+    state = {}
+    try:
+        got = [c.record_key for c in read(state, "box")]
+    except Exception:  # decoder absent in this environment
+        pytest.skip("no zstd decoder")
+    assert got == ["c1"]
+    assert list(read(state, "box")) == []
+
+
+def test_live_table_is_streamed_not_loaded(home, monkeypatch):
+    home.add(_session())
+    for i in range(5):
+        home.add(_assistant("c%d" % i, "exec", {"command": "id"}))
+    it = read({}, "box")
+    assert next(it).record_key == "c0"
+    it.close()

@@ -18,12 +18,12 @@ import json
 import os
 import sqlite3
 import time
-from datetime import datetime, timezone
 from typing import Iterator, Optional
 
 from collectors import omp
 from collectors import opencode as collector
 from watch.model import ToolCall
+from watch.readers._util import iso_ms
 
 HARNESS = collector.HARNESS
 
@@ -75,14 +75,6 @@ def _local_providers() -> set:
         if isinstance(url, str) and url and omp.is_self_hosted(url):
             out.add(name)
     return out
-
-
-def _iso(ms) -> str:
-    try:
-        dt = datetime.fromtimestamp(int(ms) / 1000.0, tz=timezone.utc)
-    except (TypeError, ValueError, OverflowError, OSError):
-        return ""
-    return dt.strftime("%Y-%m-%dT%H:%M:%S.") + "%03dZ" % (dt.microsecond // 1000)
 
 
 def _json(s) -> dict:
@@ -145,7 +137,7 @@ def read(state: dict, machine: str) -> Iterator[ToolCall]:
         msg = _json(mdata)
         start = (st.get("time") or {}).get("start") if isinstance(st.get("time"), dict) else None
         calls.append(ToolCall(
-            ts=_iso(start or created), machine=machine, harness=HARNESS,
+            ts=iso_ms(start or created), machine=machine, harness=HARNESS,
             session_id=sid, cwd=directory, model=msg.get("modelID") or None,
             local_model=msg.get("providerID") in local, kind=kt[0], text=kt[1],
             source_file=db, record_key=str(pid)))
