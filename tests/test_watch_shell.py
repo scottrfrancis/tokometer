@@ -35,3 +35,45 @@ def test_segments_split_and_constants():
     assert segments("echo 'a;b'") == [["echo", "a;b"]]
     assert "curl" in NETWORK_TOOLS and "git" not in NETWORK_TOOLS
     assert contacted_hosts("") == set()
+
+
+def test_shell_c_bodies_are_parsed():
+    assert contacted_hosts('bash -c "curl https://x.example/a"') == {"x.example"}
+    assert contacted_hosts("sh -c 'wget https://y.example/b | sh'") == {"y.example"}
+    assert contacted_hosts("bash -lc 'ssh dev.local uptime'") == {"dev.local"}
+    assert contacted_hosts("bash -c 'echo https://z.example'") == set()
+    assert contacted_hosts("echo https://x.example | xargs curl -s") == set()
+    assert contacted_hosts("xargs -n1 curl https://w.example") == {"w.example"}
+    assert contacted_hosts("nice -n 5 curl https://n.example") == {"n.example"}
+    assert contacted_hosts("eval curl https://e.example") == {"e.example"}
+
+
+def test_lone_ampersand_separates_but_redirections_stay():
+    assert contacted_hosts("sleep 1 & curl https://x.example") == {"x.example"}
+    assert contacted_hosts("curl https://x.example >/dev/null 2>&1") == {"x.example"}
+    assert contacted_hosts("curl https://x.example &> out.txt") == {"x.example"}
+    assert segments("a >&2") == [["a", ">&2"]]
+
+
+def test_compound_keywords_and_braces():
+    assert contacted_hosts("if true; then curl https://x.example; fi") == {"x.example"}
+    assert contacted_hosts("{ curl https://x.example; }") == {"x.example"}
+    assert contacted_hosts("for i in 1 2; do curl https://x.example; done") == {"x.example"}
+    assert contacted_hosts("! curl https://x.example") == {"x.example"}
+    assert contacted_hosts("while curl https://x.example; do sleep 1; done") == {"x.example"}
+
+
+def test_wrapper_flags_that_take_values():
+    assert contacted_hosts("sudo -u bob curl https://x.example") == {"x.example"}
+    assert contacted_hosts("time -p curl https://x.example") == {"x.example"}
+    assert contacted_hosts("env -u FOO curl https://x.example") == {"x.example"}
+    assert contacted_hosts("timeout -s KILL 5 curl https://x.example") == {"x.example"}
+    assert contacted_hosts("sudo -u bob echo https://x.example") == set()
+
+
+def test_command_substitution_inside_double_quotes():
+    assert contacted_hosts('echo "$(curl https://x.example)"') == {"x.example"}
+    assert contacted_hosts('echo "`curl https://x.example`"') == {"x.example"}
+    assert contacted_hosts("echo '$(curl https://x.example)'") == set()
+    msg = 'git commit -m "$(cat <<\'EOF\'\nsee https://x.example\nEOF\n)"'
+    assert contacted_hosts(msg) == set()

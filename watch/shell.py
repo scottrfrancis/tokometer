@@ -71,6 +71,8 @@ def _split_raw(command: str) -> List[str]:
         elif c == "&" and command[i + 1:i + 2] == "&":
             flush()
             i += 1
+        elif c == "&" and command[i + 1:i + 2] != ">" and command[i - 1:i] not in (">", "<") and i > 0:
+            flush()  # lone & backgrounds the previous command
         else:
             buf.append(c)
         i += 1
@@ -98,20 +100,42 @@ def _is_assignment(tok: str) -> bool:
     return re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok) is not None
 
 
+_KEYWORDS = frozenset({"then", "do", "else", "elif", "{", "!", "while", "until", "if"})
+_SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
+# Wrapper commands: options that take a value (the flags themselves are skipped).
+_WRAPPERS = {
+    "sudo": {"-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U"},
+    "env": {"-u", "-C", "-S"},
+    "timeout": {"-s", "-k"},
+    "time": set(),
+    "nice": {"-n"},
+    "ionice": {"-c", "-n", "-p"},
+    "setsid": set(),
+    "stdbuf": set(),
+    "nohup": set(),
+    "command": set(),
+    "exec": {"-a"},
+    "xargs": {"-I", "-n", "-P", "-d", "-L", "-s", "-E", "-a", "-i"},
+}
+
+
 def _strip_prefixes(toks: List[str]) -> List[str]:
-    """Drop sudo, env VAR=x, timeout N, nohup, time and leading assignments."""
+    """Drop compound keywords, assignments and wrappers (sudo, env, timeout...)."""
     i = 0
     while i < len(toks):
         t = toks[i]
         name = os.path.basename(t)
-        if _is_assignment(t) or name in ("nohup", "time", "command", "exec"):
+        if _is_assignment(t) or t in _KEYWORDS:
             i += 1
-        elif name in ("sudo", "env", "timeout"):
+        elif name in _WRAPPERS:
+            takes = _WRAPPERS[name]
             i += 1
             while i < len(toks) and (toks[i].startswith("-") or _is_assignment(toks[i])):
-                i += 1
+                i += 2 if toks[i] in takes else 1
             if name == "timeout" and i < len(toks) and re.match(r"^\d", toks[i]):
                 i += 1
+            if name == "stdbuf":
+                pass
         else:
             break
     return toks[i:]
@@ -150,14 +174,38 @@ def _bare_host(tok: str) -> str:
     return host if host and _HOST_RE.match(host) else ""
 
 
+_REDIR_RE = re.compile(r"^(?:\d*|&)(?:>>?|<)&?(.*)$")
+
+
+def _drop_redirects(toks: List[str]) -> List[str]:
+    out, i = [], 0
+    while i < len(toks):
+        m = _REDIR_RE.match(toks[i])
+        if m:
+            if not m.group(1):  # operator alone: the target is the next token
+                i += 1
+        else:
+            out.append(toks[i])
+        i += 1
+    return out
+
+
 def _segment_hosts(toks: List[str]) -> Set[str]:
-    toks = _strip_prefixes(toks)
+    toks = _drop_redirects(_strip_prefixes(toks))
     if not toks:
         return set()
     tool = os.path.basename(toks[0])
     args = toks[1:]
     text = " ".join(args)
     hosts: Set[str] = set()
+
+    if tool in _SHELLS:
+        for j, a in enumerate(args):
+            if a.startswith("-") and not a.startswith("--") and "c" in a and j + 1 < len(args):
+                return contacted_hosts(args[j + 1])
+        return hosts
+    if tool == "eval":
+        return contacted_hosts(text)
 
     if tool == "git":
         i = 0
@@ -211,9 +259,42 @@ def _segment_hosts(toks: List[str]) -> Set[str]:
     return hosts
 
 
+def _substitutions(command: str) -> List[str]:
+    """Bodies of $(...) and `...` outside single quotes, double-quoted ones included."""
+    found: List[str] = []
+    quote = ""
+    i, n = 0, len(command)
+    while i < n:
+        c = command[i]
+        if quote == "'":
+            if c == "'":
+                quote = ""
+        elif c == "\\":
+            i += 1
+        elif c == "'" and quote == "":
+            quote = "'"
+        elif c == '"':
+            quote = "" if quote == '"' else '"'
+        elif c == "$" and command[i + 1:i + 2] == "(":
+            depth, j = 1, i + 2
+            while j < n and depth:
+                depth += {"(": 1, ")": -1}.get(command[j], 0)
+                j += 1
+            found.append(command[i + 2:j - 1 if depth == 0 else j])
+        elif c == "`":
+            j = command.find("`", i + 1)
+            j = n if j < 0 else j
+            found.append(command[i + 1:j])
+            i = j
+        i += 1
+    return found
+
+
 def contacted_hosts(command: str) -> Set[str]:
     command = command or ""
     hosts: Set[str] = set(m.lower() for m in _DEVTCP_RE.findall(command))
     for toks in segments(command):
         hosts |= _segment_hosts(toks)
+    for inner in _substitutions(command):
+        hosts |= contacted_hosts(inner)
     return hosts
