@@ -13,12 +13,10 @@ FIX = Path(__file__).parent / "fixtures" / "watch" / "agent_factory"
 
 
 @pytest.fixture
-def records(monkeypatch, tmp_path):
+def records(monkeypatch):
     monkeypatch.setenv("TOKOMETER_AF_RECORDS", str(FIX))
     monkeypatch.setenv("TOKOMETER_AF_MACHINES", "lab=laptop")
     monkeypatch.delenv("TOKOMETER_AF_MODEL_PROVIDERS", raising=False)
-    monkeypatch.setenv("TOKOMETER_PROVIDER_ALIASES", "llama=llama.cpp")
-    monkeypatch.setenv("OMP_MODELS_YML", str(tmp_path / "none.yml"))
     return FIX
 
 
@@ -54,18 +52,12 @@ def test_machine_is_the_seat_host_not_the_reader(records, monkeypatch):
     assert {c.machine for c in read({}, "reader")} == {"lab"}
 
 
-def test_local_pi_provider_versus_anthropic(records):
-    assert all(c.local_model for c in _by_key(read({}, "reader"), "rig-pi").values())
-    assert not any(c.local_model for c in _by_key(read({}, "reader"), "rig-pi-cloud").values())
-
-
-def test_claude_code_model_rule(records):
-    assert not any(c.local_model for c in _by_key(read({}, "reader"), "rig-cc").values())
-
-
-def test_a_model_mapped_to_a_server_is_local(records, monkeypatch):
-    monkeypatch.setenv("TOKOMETER_AF_MODEL_PROVIDERS", "claude-fake-1=dev-ai")
-    assert all(c.local_model for c in _by_key(read({}, "reader"), "rig-pi-cloud").values())
+def test_every_seat_is_local_with_no_alias_or_model_env(records, monkeypatch):
+    monkeypatch.delenv("TOKOMETER_PROVIDER_ALIASES", raising=False)
+    monkeypatch.delenv("OMP_MODELS_YML", raising=False)
+    calls = list(read({}, "reader"))
+    assert {c.source_file.split("/")[-2] for c in calls} == {"rig-pi", "rig-pi-cloud", "rig-cc"}
+    assert all(c.local_model for c in calls)
 
 
 def test_run_without_remote_json_is_skipped(records):

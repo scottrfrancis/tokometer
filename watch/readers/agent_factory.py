@@ -8,11 +8,10 @@ seat's remote.json host through TOKOMETER_AF_MACHINES, not the reading host.
 Two stream formats share the file layout. A pi/omp stream carries
 tool_execution_start events {toolCallId, toolName, args}, mapped by
 watch.readers.omp.kind_text; the model comes from the latest assistant
-message_end, and the call is local when that provider (through the usage
-collector's names, or a model mapped to a server by TOKOMETER_AF_MODEL_PROVIDERS)
-is a self-hosted one. A Claude Code stream carries tool_use blocks in assistant
-events, mapped by watch.readers.claude_code.kind_text, local by that module's
-model-name rule. message_update lines (millions of them) are skipped by a raw
+message_end. A Claude Code stream carries tool_use blocks in assistant events,
+mapped by watch.readers.claude_code.kind_text. Every seat with a remote.json is
+local_model=True: the usage collector labels all of them self-hosted, and their
+containers reach only the LAN model server. message_update lines (millions of them) are skipped by a raw
 needle test before parsing; the duplicate toolCall in message_end content is
 not read. Only streams whose [mtime_ns, size] changed are read; the store
 dedups on record_key.
@@ -23,7 +22,6 @@ from pathlib import Path
 from typing import Iterator, Optional
 
 from collectors import agent_factory as collector
-from collectors import omp as omp_collector
 from watch.model import ToolCall
 from watch.readers import claude_code, omp
 from watch.readers._jsonl import changed_files, iter_records
@@ -34,15 +32,9 @@ HARNESS = collector.HARNESS
 _NEEDLES = (b"tool_execution_start", b"message_end", b'"session"', b'"init"', b'"tool_use"')
 
 
-def _pi_local(provider: Optional[str], model: Optional[str], names, servers: set) -> bool:
-    if model and model in names.models:
-        return True
-    return provider in servers or names.provider(provider, model) in servers
-
-
-def _calls(path: Path, machine: str, names, servers: set) -> Iterator[ToolCall]:
+def _calls(path: Path, machine: str) -> Iterator[ToolCall]:
     session_id, cwd = path.parent.parent.name, None
-    provider = model = None
+    model = None
     ts = ""
     for n, o in enumerate(iter_records(str(path), _NEEDLES)):
         kind = o.get("type")
@@ -54,7 +46,7 @@ def _calls(path: Path, machine: str, names, servers: set) -> Iterator[ToolCall]:
         elif kind == "message_end":
             msg = o.get("message")
             if isinstance(msg, dict) and msg.get("role") == "assistant":
-                provider, model = msg.get("provider"), msg.get("model") or None
+                model = msg.get("model") or None
                 ts = iso_ms(msg.get("timestamp")) or ts
         elif kind == "tool_execution_start":
             args = o.get("args")
@@ -62,7 +54,7 @@ def _calls(path: Path, machine: str, names, servers: set) -> Iterator[ToolCall]:
             if kt is not None:
                 yield ToolCall(
                     ts=ts, machine=machine, harness=HARNESS, session_id=session_id,
-                    cwd=cwd, model=model, local_model=_pi_local(provider, model, names, servers),
+                    cwd=cwd, model=model, local_model=True,
                     kind=kt[0], text=kt[1], source_file=str(path),
                     record_key=str(o.get("toolCallId") or "line:%d" % n))
         elif kind == "assistant":
@@ -81,7 +73,7 @@ def _calls(path: Path, machine: str, names, servers: set) -> Iterator[ToolCall]:
                 yield ToolCall(
                     ts=o.get("timestamp") or "", machine=machine, harness=HARNESS,
                     session_id=o.get("session_id") or session_id, cwd=cwd, model=cmodel,
-                    local_model=claude_code.is_local(cmodel), kind=kt[0], text=kt[1],
+                    local_model=True, kind=kt[0], text=kt[1],
                     source_file=str(path), record_key=str(b.get("id") or "line:%d" % n))
 
 
@@ -93,11 +85,10 @@ def read(state: dict, machine: str) -> Iterator[ToolCall]:
     if not streams:
         return
     names = collector._Names()
-    servers = omp_collector.self_hosted_providers()
     for path in changed_files(streams, state):
         seat = names.machine(collector.remote_host(streams[path].parent)) or machine
         try:
-            calls = list(_calls(streams[path], seat, names, servers))
+            calls = list(_calls(streams[path], seat))
         except OSError:
             continue
         yield from calls

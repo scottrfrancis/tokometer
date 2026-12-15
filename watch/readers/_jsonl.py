@@ -17,18 +17,17 @@ from typing import Iterable, Iterator, Sequence
 def iter_records(path: str, needles: Sequence[bytes] = ()) -> Iterator[dict]:
     """With needles, a line holding none of them is skipped before json.loads."""
     with open(path, "rb") as fh:
-        data = fh.read()
-    for b in data.split(b"\n"):
-        if not b.strip():
-            continue
-        if needles and not any(n in b for n in needles):
-            continue
-        try:
-            o = json.loads(b.decode("utf-8"))
-        except ValueError:
-            continue
-        if isinstance(o, dict):
-            yield o
+        for b in fh:
+            if not b.strip():
+                continue
+            if needles and not any(n in b for n in needles):
+                continue
+            try:
+                o = json.loads(b.decode("utf-8"))
+            except ValueError:
+                continue
+            if isinstance(o, dict):
+                yield o
 
 
 def changed_files(paths: Iterable[str], state: dict) -> Iterator[str]:
