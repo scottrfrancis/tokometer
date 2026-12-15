@@ -512,7 +512,8 @@ def heartbeat_row(now: dt.datetime | None = None,
     inside another machine's folders to see which project a worktree is of."""
     now = now or dt.datetime.now(dt.timezone.utc)
     host = _host()
-    meta: dict[str, Any] = {"source": "heartbeat", "confidence": "exact"}
+    meta: dict[str, Any] = {"source": "heartbeat", "confidence": "exact",
+                            "watch": os.environ.get("TOKOMETER_WATCH") == "1"}
     build = _installed_build()
     if build:
         meta["tokometer_version"] = build
@@ -531,6 +532,57 @@ def heartbeat_row(now: dt.datetime | None = None,
     }
 
 
+def watch_row(con: sqlite3.Connection, now: dt.datetime | None = None) -> dict | None:
+    """One zero-token row per watch run: counts by rule and the high-severity
+    total, so the fleet report and Morning Kata can show a Watch line.
+
+    Nothing a hit said leaves the machine: no command, path, host, session or
+    working directory. The uid names the run, so every run stores; the
+    heartbeat's repeats all day. None when the watch has not run."""
+    from watch import store  # lazy: `python3 push/client.py` has no repo root on sys.path
+    run = store.latest_run(con)
+    if run is None:
+        return None
+    run_at, backfill = run
+    counts: dict[str, int] = {}
+    high = 0
+    for rule, severity in con.execute(
+            "SELECT rule, severity FROM tool_flags WHERE run_at = ?", (run_at,)):
+        counts[rule] = counts.get(rule, 0) + 1
+        high += severity == "high"
+    now = now or dt.datetime.now(dt.timezone.utc)
+    host = _host()
+    return {
+        "uid": f"watch:{host}:{run_at}",
+        "host": host,
+        "ts": now.astimezone(dt.timezone.utc).replace(microsecond=0)
+                 .isoformat().replace("+00:00", "Z"),
+        "harness": "tokometer",
+        "provider": None, "model": None, "account": None, "session_id": None, "cwd": None,
+        "input_tokens": 0, "output_tokens": 0, "cache_read": 0, "cache_write": 0,
+        "cost_usd": 0,
+        "meta": {"source": "watch", "confidence": "exact", "run_at": run_at,
+                 "backfill": backfill, "counts": counts, "high": high},
+    }
+
+
+def _watch_rows(db_path: Path | None, now: dt.datetime | None) -> list[dict]:
+    """The latest run's row as a list, empty when there is none or the ledger
+    has no tool_flags table yet (a machine that has not re-run install.sh)."""
+    db_path = db_path or DB_PATH
+    if not Path(db_path).exists():
+        return []
+    try:
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=30)
+        try:
+            row = watch_row(con, now)
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return []
+    return [row] if row else []
+
+
 def send_heartbeat(*, ingest_url: str | None = None, token: str | None = None,
                    now: dt.datetime | None = None, db_path: Path | None = None) -> dict:
     ingest_url = ingest_url or os.environ.get("FLIGHTPLAN_INGEST_URL")
@@ -539,7 +591,7 @@ def send_heartbeat(*, ingest_url: str | None = None, token: str | None = None,
         return {"ok": False, "error": "FLIGHTPLAN_INGEST_URL and FLIGHTPLAN_INGEST_TOKEN unset"}
     _, ep_path, _ = KIND_TABLES["tokometer_usage"]
     body = {"schema_version": SCHEMA_VERSION, "host": _host(),
-            "rows": [heartbeat_row(now, _checkouts(db_path))]}
+            "rows": [heartbeat_row(now, _checkouts(db_path))] + _watch_rows(db_path, now)}
     status, payload = _post(f"{ingest_url.rstrip('/')}/ingest/{ep_path}", token, body)
     return {"ok": status == 200, "status": status}
 
