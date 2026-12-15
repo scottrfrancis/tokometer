@@ -53,11 +53,12 @@ def test_context_round_trips(tmp_tokometer):
     assert "/w/.env" in again.seen_secret_reads
 
 
-def test_backfill_until_first_save(tmp_tokometer):
+def test_a_reader_stays_in_backfill_until_its_clean_pass_is_saved(tmp_tokometer):
     ctx = load_context(tmp_tokometer / "a", tmp_tokometer / "b")
-    assert ctx.backfill is True
+    assert ctx.backfilled == set()
+    ctx.backfilled.add("claude_code")
     save_context(ctx)
-    assert load_context(tmp_tokometer / "a", tmp_tokometer / "b").backfill is False
+    assert load_context(tmp_tokometer / "a", tmp_tokometer / "b").backfilled == {"claude_code"}
 
 
 def test_context_reads_allow_and_watch_lists(tmp_tokometer):
@@ -119,5 +120,17 @@ def test_record_run_and_save_context_keep_each_others_keys(tmp_tokometer):
 
 
 def test_recording_a_run_alone_does_not_end_the_backfill(tmp_tokometer):
-    record_run("2026-12-17T04:00:00Z", True, 0)
-    assert load_context(tmp_tokometer / "a", tmp_tokometer / "b").backfill is True
+    record_run("2026-12-17T04:00:00Z", True, 0, {"claude_code": "ok"})
+    assert load_context(tmp_tokometer / "a", tmp_tokometer / "b").backfilled == set()
+
+
+def test_record_run_keeps_each_readers_status(tmp_tokometer):
+    from watch.store import latest_readers
+    assert latest_readers() == {}
+    record_run("2026-12-17T04:00:00Z", False, 0, {"claude_code": "ok", "omp": "failed"})
+    assert latest_readers() == {"claude_code": "ok", "omp": "failed"}
+
+
+def test_no_run_and_no_table_is_no_run(tmp_tokometer):
+    import sqlite3
+    assert latest_run(sqlite3.connect(":memory:")) is None

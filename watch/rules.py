@@ -55,11 +55,14 @@ SEVERITY = {
 
 @dataclass
 class Context:
+    """backfill is true while the reader whose calls are being evaluated has not yet
+    finished a clean pass; backfilled names the readers that have (the runner keeps it)."""
     allow: Set[str] = field(default_factory=set)
     watched: Set[str] = field(default_factory=set)
     seen_domains: Set[str] = field(default_factory=set)
     seen_secret_reads: Set[str] = field(default_factory=set)
     backfill: bool = False
+    backfilled: Set[str] = field(default_factory=set)
 
 
 _FETCHERS = frozenset({"curl", "wget", "http", "https"})

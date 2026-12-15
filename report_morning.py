@@ -385,22 +385,26 @@ def hotspots(con):
 
 
 def watch(con):
-    """Tool-call watch hits from the latest run; empty when the watch never ran."""
+    """Tool-call watch hits from the latest run; empty when the watch never ran.
+    Any failure here is one line, never a lost report."""
     try:
-        from watch import store
-        run_at, backfill, rows = store.latest_hits(con)
-    except sqlite3.OperationalError:
+        return _watch(con)
+    except Exception as e:
+        return "## Watch: report failed: %s\n" % type(e).__name__
+
+
+def _watch(con):
+    from watch import store
+    section = store.report_section(con)
+    if section is None:
         return ""
-    if not run_at:
-        return ""
-    heading, listed, dest_n, top = store.summarize(backfill, rows)
+    heading, listed, dest_n, top = section
     out = ["## " + heading]
     if listed:
         out += ["", "| When (local) | Harness | Repo | Rule | Target | Command |",
                 "|---|---|---|---|---|---|"]
         for r in listed:
-            cells = [store.local_when(r["ts"]),
-                     r["harness"] + (" (local)" if r["local_model"] else ""),
+            cells = [store.local_when(r["ts"]), store.harness_cell(r),
                      store.repo_of(r["cwd"]), r["rule"], r["target"] or "", r["snippet"] or ""]
             cells = [str(c).replace("|", "\\|").replace("\n", " ") for c in cells]
             out.append("| " + " | ".join(cells) + " |")

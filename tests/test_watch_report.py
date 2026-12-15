@@ -1,6 +1,7 @@
 """The Watch section at the top of the daily reports."""
 from __future__ import annotations
 
+import datetime as dt
 import sqlite3
 import time
 
@@ -11,17 +12,23 @@ import report_morning as rm
 from lib import ledger
 from watch import store
 
-RUN = "2026-12-16T15:00:00Z"
+
+def _ago(hours):
+    t = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=hours)
+    return t.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+RUN = _ago(1)   # a run this morning; one older than 26 h reads as stale
 
 
 def _hit(con, n, rule, severity, ts="2026-12-16T11:14:00Z", target="example.dev",
          snippet="curl x", harness="omp", local=0, cwd="/w/agent-factory", run_at=RUN,
-         backfill=0):
+         backfill=0, machine="h"):
     con.execute(
         "INSERT INTO tool_flags (uid, ts, host, machine, harness, session_id, cwd, model,"
         " local_model, rule, severity, target, snippet, source_file, first_seen, run_at,"
         " backfill) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (f"u{n}", ts, "h", "m", harness, "s", cwd, "mod", local, rule, severity, target,
+        (f"u{n}", ts, "h", machine, harness, "s", cwd, "mod", local, rule, severity, target,
          snippet, "f", 0, run_at, backfill))
     con.commit()
 
@@ -43,11 +50,17 @@ def test_no_run_renders_nothing(con):
     assert rm.watch(con) == ""
 
 
-def test_missing_table_renders_nothing(tmp_tokometer):
+def test_no_run_and_no_table_renders_nothing(tmp_tokometer):
     bare = sqlite3.connect(":memory:")
-    _ran()
     assert rh.watch_html(bare) == ""
     assert rm.watch(bare) == ""
+
+
+def test_a_recorded_run_with_no_table_is_a_failed_report(tmp_tokometer):
+    bare = sqlite3.connect(":memory:")
+    _ran()
+    assert rm.watch(bare) == "## Watch: report failed: OperationalError\n"
+    assert "Watch: report failed: OperationalError" in rh.watch_html(bare)
 
 
 def test_zero_hits_is_the_heading_alone(con):
@@ -135,3 +148,69 @@ def test_latest_hits_shape(con):
     _hit(con, 1, "upload", "high")
     run_at, backfill, rows = store.latest_hits(con)
     assert run_at == RUN and backfill is False and len(rows) == 1
+
+
+def test_a_run_older_than_26_hours_reads_no_run_since_its_day(con):
+    old = _ago(30)
+    store.record_run(old, False, 1, {"claude_code": "ok"})
+    _hit(con, 1, "upload", "high", run_at=old, snippet="STALEHIT")
+    day = dt.datetime.strptime(old, "%Y-%m-%dT%H:%M:%SZ").replace(
+        tzinfo=dt.timezone.utc).astimezone().strftime("%a")
+    assert rm.watch(con) == "## Watch: no run since %s\n" % day
+    html = rh.watch_html(con)
+    assert "Watch: no run since %s" % day in html and "STALEHIT" not in html
+
+
+def test_a_run_a_week_old_names_the_date(con):
+    old = _ago(24 * 9)
+    store.record_run(old, False, 0)
+    t = dt.datetime.strptime(old, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc).astimezone()
+    assert rm.watch(con) == "## Watch: no run since %s %d\n" % (t.strftime("%b"), t.day)
+
+
+def test_each_failed_reader_is_named_in_the_heading(con):
+    store.record_run(RUN, False, 1, {"claude_code": "ok", "omp": "failed", "opencode": "failed"})
+    _hit(con, 1, "upload", "high")
+    md = rm.watch(con)
+    assert md.startswith("## Watch: 1 new since yesterday's report, 1 high "
+                         "(omp failed) (opencode failed)\n")
+    assert "(omp failed) (opencode failed)" in rh.watch_html(con)
+
+
+def test_a_stale_run_still_names_its_failed_readers(con):
+    old = _ago(30)
+    store.record_run(old, False, 0, {"omp": "failed"})
+    assert rm.watch(con).rstrip().endswith("(omp failed)")
+
+
+def test_any_error_renders_one_failure_line(con, monkeypatch):
+    _ran()
+
+    def boom(_con):
+        raise ValueError("bad row")
+
+    monkeypatch.setattr(store, "latest_hits", boom)
+    assert rm.watch(con) == "## Watch: report failed: ValueError\n"
+    html = rh.watch_html(con)
+    assert "Watch: report failed: ValueError" in html and "bad row" not in html
+
+
+def test_a_readers_first_read_in_a_later_run_is_not_counted_new(con):
+    _ran()
+    _hit(con, 1, "upload", "high", harness="claude-code")
+    _hit(con, 2, "pipe-to-shell", "high", harness="opencode", backfill=1, snippet="OLD1")
+    _hit(con, 3, "secret-read", "medium", harness="opencode", backfill=1, snippet="OLD2")
+    md = rm.watch(con)
+    assert md.startswith("## Watch: 1 new since yesterday's report, 1 high; "
+                         "first read of opencode: 2 hits\n")
+    assert "OLD1" in md and "OLD2" in md   # still listed, under the honest heading
+
+
+def test_a_seat_another_machine_ran_names_that_machine(con):
+    _ran()
+    _hit(con, 1, "pipe-to-shell", "high", harness="agent-factory", local=1, machine="laptop")
+    _hit(con, 2, "upload", "high", harness="agent-factory", local=1)
+    md = rm.watch(con)
+    assert "| agent-factory seat (laptop) |" in md
+    assert "| agent-factory (local) |" in md
+    assert "agent-factory seat (laptop)" in rh.watch_html(con)

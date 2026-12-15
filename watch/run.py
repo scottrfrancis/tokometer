@@ -4,6 +4,13 @@ Order of calls per run: load_context once, then each reader in turn (its
 state is saved only after its calls are fully consumed and written), then
 record_run, then save_context. A reader that raises is reported and skipped;
 the others still run and the exit code is 1.
+
+Backfill is per reader. Until a reader finishes one clean pass, its calls are
+backfill: they seed the first-seen sets, raise no new-destination hit, and
+their rows are marked backfill=1. A reader enabled later, or one that failed on
+its first run, so reads its history as backfill rather than as new. The run is
+a first run when every reader that ran was in backfill. Each reader's status
+("ok" or "failed") is recorded with the run.
 """
 from __future__ import annotations
 
@@ -44,13 +51,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     host = _host()
     run_at = _now()
     ctx = store.load_context(home / "watch-allow.txt", home / "watch-domains.txt")
-    backfill = ctx.backfill
     con = ledger.connect()
     total = high = 0
     failed = 0
+    in_backfill: Dict[str, bool] = {}
+    status: Dict[str, str] = {}
     for name in _enabled():
         key = "watch-reader-" + name
         state = ledger.load_state(key)
+        backfill = ctx.backfill = in_backfill[name] = name not in ctx.backfilled
         n = 0
         try:
             for call in READERS[name](state, host):
@@ -62,12 +71,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         except Exception as e:  # one reader never stops the others
             failed += 1
             total += n
+            status[name] = "failed"
             print("watch %s FAILED: %s" % (name, e))
             continue
         ledger.save_state(key, state)
+        ctx.backfilled.add(name)
+        status[name] = "ok"
         total += n
-        print("watch %s: %d hits" % (name, n))
-    store.record_run(run_at, backfill, total)
+        print("watch %s: %d hits%s" % (name, n, " (backfill)" if backfill else ""))
+    first_run = bool(in_backfill) and all(in_backfill.values())
+    store.record_run(run_at, first_run, total, status)
     store.save_context(ctx)
     print("watch: %d hits (%d high)" % (total, high))
     return 1 if failed else 0
