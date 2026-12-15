@@ -13,7 +13,7 @@ _RULES = [
     (re.compile(r"(?i)\b((?:[a-z0-9_]*)(?:api_key|apikey|key|token|secret|passwd|password)=)[^&\s\"']+"),
      r"\1" + MASK),
     # Known token shapes.
-    (re.compile(r"sk-[A-Za-z0-9_-]+"), MASK),
+    (re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}"), MASK),
     (re.compile(r"gh[pousr]_[A-Za-z0-9]+"), MASK),
     (re.compile(r"xox[abp]-[A-Za-z0-9-]+"), MASK),
     (re.compile(r"AKIA[A-Z0-9]{16}"), MASK),

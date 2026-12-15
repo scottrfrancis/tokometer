@@ -34,3 +34,8 @@ def test_key_straddling_the_cut_is_fully_masked():
 
 def test_short_text_is_unchanged_and_not_marked_cut():
     assert snippet("ls -la") == "ls -la"
+
+
+@pytest.mark.parametrize("url", ["https://disk-server.local/a", "http://ask-host.example.com/a"])
+def test_sk_inside_a_word_is_not_a_key(url):
+    assert redact(url) == url
