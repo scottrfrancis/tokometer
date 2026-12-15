@@ -1,6 +1,6 @@
 # Tool-call watch: a daily review of what coding agents tried to do
 
-Status: draft for Scott's approval, 2026-12-15, revised after a builder check the same day.
+Status: approved by Scott, 2026-12-15, after a builder check the same day.
 
 ## Intent
 
@@ -21,7 +21,9 @@ machine, runs at 04:00 and feeds the fleet report and Morning Kata, so the watch
 - It is part of tokometer (2026-12-15).
 - A line in the next morning's report is soon enough. No real-time alerts (2026-12-15).
 - The noisy rules (`new-destination`, and `secret-read` on every read) apply only to sessions
-  running a local model (2026-12-15).
+  running a local model, where local means served from anything on Scott's LAN, the Ollama
+  gateway to remote models included (2026-12-15).
+- Approved to build (2026-12-15).
 - The watch also reads agent-factory seat streams, where local models run unattended with
   bash auto-approved (2026-12-15).
 
@@ -96,10 +98,15 @@ machine, runs at 04:00 and feeds the fleet report and Morning Kata, so the watch
   Hits count under the machine that ran the seat, from the same `remote.json` mapping the
   usage collector uses. The seats run in containers with no route out, so a hit there is an
   attempt the network stopped, which is the evidence the watch exists to keep.
-- `local_model` is true when the session's model is served by a self-hosted provider, using
-  the classification the usage collectors already apply (oh-my-pi's `self_hosted_providers`,
-  the provider fields in OpenCode and OpenClaw, the seat's model in the factory's run record,
-  and for Claude Code a model name that isn't Anthropic's).
+- `local_model` is true when the session's model is served from an endpoint on Scott's LAN
+  (Scott, 2026-12-15): loopback, a `*.local` name, or a private address. That includes the
+  Ollama gateway on dev-ai, whose `-cloud` models run remotely, because the endpoint the harness
+  talks to is on the LAN. Builder's call, marked as such: Tailscale addresses (100.64.0.0/10)
+  count as LAN, since that is how Scott reaches his own servers away from home. The endpoint
+  comes from where each harness records it: oh-my-pi's provider `baseUrl` (the same parsing as
+  `provider_base_urls` in `collectors/omp.py`), OpenCode's and OpenClaw's provider config, and
+  the seat's server in the factory's run record. Claude Code transcripts don't record the base
+  URL, so there a model name that isn't Anthropic's marks the session local.
 - `watch/rules.py`: pure functions from a `ToolCall` to zero or more hits.
 - `watch/redact.py`: masks secrets before anything is stored.
 - `watch/run.py`: reads new tool calls, applies rules, writes hits, updates state. Run by
