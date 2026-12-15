@@ -88,3 +88,12 @@ def test_commands_unwraps_shell_c_eval_and_substitutions():
 
 def test_combined_short_flags_do_not_leak_their_value_as_a_host():
     assert contacted_hosts("curl -sSLo i.sh https://x.example/i.sh") == {"x.example"}
+
+
+def test_heredoc_bodies_are_dropped_by_commands_and_hosts():
+    from watch.shell import commands
+    text = "cat <<'EOF'\nopen(\"/tmp/m.json\")\ncurl https://inside.example/x\nEOF\nls"
+    assert [c[0] for c in commands(text)] == ["cat", "ls"]
+    assert contacted_hosts(text) == set()
+    assert contacted_hosts("cat <<EOF\nx\nEOF\ncurl https://after.example/") == {"after.example"}
+    assert [c[0] for c in commands("echo a << b\nls")] == ["echo", "ls"]  # no terminator: not a heredoc

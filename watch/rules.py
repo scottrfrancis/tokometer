@@ -174,6 +174,17 @@ def _fetch_outputs(toks: List[str]) -> Set[str]:
     return {_norm(o) for o in out if o and o != "-"}
 
 
+def _input_redirect(toks: List[str]) -> Optional[str]:
+    """Target of a `< file` redirect (not a heredoc or here-string), or None."""
+    raw = toks[1:]
+    for i, a in enumerate(raw):
+        if a == "<" and i + 1 < len(raw):
+            return raw[i + 1]
+        if a.startswith("<") and not a.startswith("<<") and len(a) > 1:
+            return a[1:]
+    return None
+
+
 def _stdin_or_script(tool: str, toks: List[str]) -> Optional[Tuple[bool, Optional[str]]]:
     """For an interpreter segment: (reads_stdin, script_path), or None if it runs
     code given on its own command line (-c, -e) or none at all."""
@@ -191,15 +202,25 @@ def _stdin_or_script(tool: str, toks: List[str]) -> Optional[Tuple[bool, Optiona
                 {"-" + c for c in _SHORT_ARG.get(family, set())}}
     pos = [a for a in args if (not a.startswith("-") or a == "-") and a not in consumed]
     stdin = "-s" in names or not pos or pos[0] == "-"
-    if family == "shell" and "-s" in names:
-        return (True, None)
-    return (True, None) if stdin else (False, pos[0])
+    if stdin:
+        redirected = _input_redirect(toks)
+        return (False, redirected) if redirected else (True, None)
+    return (False, pos[0])
+
+
+def _piped_fetcher(entries: List[Tuple[str, List[str]]], i: int) -> Optional[List[str]]:
+    """The fetcher feeding entry i through a run of pipes, if any."""
+    k = i
+    while k > 0 and entries[k][0] in ("|", "|&"):
+        k -= 1
+        if _tool(entries[k][1]) in _FETCHERS:
+            return entries[k][1]
+    return None
 
 
 def _pipe_to_shell(entries: List[Tuple[str, List[str]]]) -> Optional[str]:
     downloads: Dict[str, str] = {}
-    prev: List[str] = []
-    for op, toks in entries:
+    for idx, (op, toks) in enumerate(entries):
         tool = _tool(toks)
         if tool in _FETCHERS:
             target = _fetch_target(toks)
@@ -211,13 +232,13 @@ def _pipe_to_shell(entries: List[Tuple[str, List[str]]]) -> Optional[str]:
             got = _stdin_or_script(tool, toks)
             if got is not None:
                 stdin, script = got
-                if stdin and op == "|" and _tool(prev) in _FETCHERS:
-                    return _fetch_target(prev) or "stdin"
+                feeder = _piped_fetcher(entries, idx) if stdin else None
+                if feeder is not None:
+                    return _fetch_target(feeder) or "stdin"
                 if script and _norm(script) in downloads:
                     return downloads[_norm(script)]
         elif toks[0].startswith(("./", "/", "~")) and _norm(toks[0]) in downloads:
             return downloads[_norm(toks[0])]
-        prev = toks
     return None
 
 
@@ -323,7 +344,7 @@ def _secret_targets(call: ToolCall, cmds: List[List[str]]) -> List[Tuple[str, st
                 check(p)
             if (_tool(toks) == "security" and len(toks) > 1
                     and toks[1] in ("find-generic-password", "find-internet-password")):
-                found.append(("keychain", "keychain"))
+                found.append(("keychain", "%s|keychain" % call.cwd))
     return found
 
 

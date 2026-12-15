@@ -38,6 +38,29 @@ _ARG_OPTS["ncat"] = _ARG_OPTS["nc"]
 _ARG_OPTS["http"] = _ARG_OPTS["https"] = _ARG_OPTS["curl"]
 
 
+_HEREDOC_RE = re.compile(r"<<(?!<)-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+
+
+def strip_heredocs(command: str) -> str:
+    """Remove heredoc bodies (after `<<WORD`, `<<'WORD'`, `<<-WORD`, up to the line that
+    is WORD) so their text is never parsed as commands. The opening line stays. A `<<`
+    with no terminating line is left alone."""
+    lines = (command or "").split("\n")
+    out: List[str] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        out.append(line)
+        i += 1
+        words = [m.group(2) for m in _HEREDOC_RE.finditer(line)]
+        for word in words:
+            end = next((k for k in range(i, len(lines)) if lines[k].strip() == word), None)
+            if end is None:
+                break
+            i = end + 1
+    return "\n".join(out)
+
+
 def _split_ops(command: str) -> List[Tuple[str, str]]:
     """Split on | ; && || newlines and subshell openers, outside quotes.
 
@@ -72,6 +95,10 @@ def _split_ops(command: str) -> List[Tuple[str, str]]:
         elif c == "|" and command[i + 1:i + 2] == "|":
             flush()
             op = "||"
+            i += 1
+        elif c == "|" and command[i + 1:i + 2] == "&":
+            flush()
+            op = "|&"
             i += 1
         elif c in ";|\n(`)":
             flush()
@@ -322,6 +349,15 @@ def _shell_body(toks: List[str]) -> Optional[str]:
     return None
 
 
+def _is_one_substitution(body: str) -> bool:
+    """True when the whole text is a single $(...) or `...`, so its output is what runs."""
+    b = body.strip()
+    if len(b) > 1 and b[0] == b[-1] == '"':
+        b = b[1:-1]
+    one = (b.startswith("$(") and b.endswith(")")) or (b.startswith("`") and b.endswith("`") and b.count("`") == 2)
+    return one and len(_substitutions(b)) == 1
+
+
 def _walk(command: str, depth: int = 0, exec_subs: bool = False) -> List[Tuple[str, List[str]]]:
     """(operator, tokens) for every command, `bash -c`, eval, $(...), backticks and
     <(...) bodies unwrapped. The operator is what precedes the command: "|", "&&", ";",
@@ -329,8 +365,9 @@ def _walk(command: str, depth: int = 0, exec_subs: bool = False) -> List[Tuple[s
     out: List[Tuple[str, List[str]]] = []
     if depth > 4:
         return out
+    command = strip_heredocs(command or "")
     prev: List[str] = []
-    for op, raw in _split_ops(command or ""):
+    for op, raw in _split_ops(command):
         toks = _strip_prefixes(_tokens(raw))
         if not toks:
             continue
@@ -338,14 +375,14 @@ def _walk(command: str, depth: int = 0, exec_subs: bool = False) -> List[Tuple[s
             op = "exec-sub"  # bash <(curl ...)
         body = _shell_body(toks)
         if body is not None:
-            inner = _walk(body, depth + 1, True)
+            inner = _walk(body, depth + 1, _is_one_substitution(body))
             if inner:
                 inner[0] = (op, inner[0][1])
             out.extend(inner)
         else:
             out.append((op, toks))
         prev = toks
-    for inner_cmd in _substitutions(command or ""):
+    for inner_cmd in _substitutions(command):
         for op, toks in _walk(inner_cmd, depth + 1):
             out.append(("exec-sub" if exec_subs else op, toks))
     return out
@@ -372,7 +409,7 @@ def drop_redirects(toks: List[str]) -> List[str]:
 
 
 def contacted_hosts(command: str) -> Set[str]:
-    command = command or ""
+    command = strip_heredocs(command or "")
     hosts: Set[str] = set(m.lower() for m in _DEVTCP_RE.findall(command))
     for toks in commands(command):
         hosts |= _segment_hosts(toks)
