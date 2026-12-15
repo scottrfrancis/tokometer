@@ -73,3 +73,33 @@ def test_no_claude_dir_yields_nothing(tmp_path, monkeypatch):
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
     assert list(read({}, "studio")) == []
+
+
+_LINE = ('{"type":"assistant","timestamp":"2026-12-01T10:00:00Z","sessionId":"s",'
+         '"message":{"model":"claude-x","content":[{"type":"tool_use","id":"t1",'
+         '"name":"Bash","input":{"command":"echo hi"}}]}}')
+
+
+def _one_file(tmp_path, monkeypatch, body):
+    proj = tmp_path / "cfg" / "projects" / "p"
+    proj.mkdir(parents=True)
+    (proj / "s.jsonl").write_text(body)
+    monkeypatch.setenv("CLAUDE_CONFIG_ROOTS", str(tmp_path / "cfg"))
+
+
+def test_complete_last_line_without_newline_is_kept(tmp_path, monkeypatch):
+    _one_file(tmp_path, monkeypatch, _LINE)
+    assert [c.record_key for c in read({}, "m")] == ["t1"]
+
+
+def test_truncated_last_line_is_skipped(tmp_path, monkeypatch):
+    _one_file(tmp_path, monkeypatch, _LINE + "\n" + _LINE.replace("t1", "t2")[:60])
+    assert [c.record_key for c in read({}, "m")] == ["t1"]
+
+
+@pytest.mark.parametrize("model,local", [
+    ("us.anthropic.claude-opus-x", False), ("Anthropic.Claude-3", False),
+    ("qwen3.6-35b-a3b-mtp", True)])
+def test_local_model_names(tmp_path, monkeypatch, model, local):
+    _one_file(tmp_path, monkeypatch, _LINE.replace("claude-x", model) + "\n")
+    assert [c.local_model for c in read({}, "m")] == [local]

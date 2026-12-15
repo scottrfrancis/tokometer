@@ -2,8 +2,8 @@
 
 Finds transcripts the way the usage collector does (shared, realpath'd
 projects/ dir, subagent files included). Only files whose [mtime_ns, size]
-differ from state["files"] are read. A trailing line with no newline or that
-fails to parse is skipped; the file's state is still recorded, so the next
+differ from state["files"] are read. A trailing line that fails to parse
+(a partial write) is skipped; the file's state is still recorded, so the next
 change reads it whole, and the store dedups on the call's uid.
 """
 from __future__ import annotations
@@ -33,15 +33,16 @@ def _kind_text(name: str, inp: dict) -> Optional[tuple]:
 
 
 def _is_local(model: Optional[str]) -> bool:
-    return bool(model) and model != "<synthetic>" and not model.startswith("claude-")
+    if not model or model == "<synthetic>":
+        return False
+    low = model.lower()
+    return "claude" not in low and "anthropic" not in low
 
 
 def _lines(path: str) -> Iterator[dict]:
     with open(path, "rb") as fh:
         data = fh.read()
     raw = data.split(b"\n")
-    if raw and raw[-1] != b"":
-        raw = raw[:-1]  # no final newline: the harness may still be writing it
     for b in raw:
         if not b.strip():
             continue
