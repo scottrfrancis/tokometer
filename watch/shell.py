@@ -8,7 +8,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
-from typing import List, Set
+from typing import List, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
 NETWORK_TOOLS = frozenset(
@@ -38,15 +38,18 @@ _ARG_OPTS["ncat"] = _ARG_OPTS["nc"]
 _ARG_OPTS["http"] = _ARG_OPTS["https"] = _ARG_OPTS["curl"]
 
 
-def _split_raw(command: str) -> List[str]:
-    """Split on | ; && || newlines and subshell openers, outside quotes."""
-    out: List[str] = []
+def _split_ops(command: str) -> List[Tuple[str, str]]:
+    """Split on | ; && || newlines and subshell openers, outside quotes.
+
+    Each piece is paired with the operator that precedes it ("" for the first)."""
+    out: List[Tuple[str, str]] = []
     buf: List[str] = []
     quote = ""
+    op = ""
     i, n = 0, len(command)
 
     def flush() -> None:
-        out.append("".join(buf))
+        out.append((op, "".join(buf)))
         buf.clear()
 
     while i < n:
@@ -66,18 +69,29 @@ def _split_raw(command: str) -> List[str]:
         elif c in "'\"":
             quote = c
             buf.append(c)
+        elif c == "|" and command[i + 1:i + 2] == "|":
+            flush()
+            op = "||"
+            i += 1
         elif c in ";|\n(`)":
             flush()
+            op = c
         elif c == "&" and command[i + 1:i + 2] == "&":
             flush()
+            op = "&&"
             i += 1
         elif c == "&" and command[i + 1:i + 2] != ">" and command[i - 1:i] not in (">", "<") and i > 0:
             flush()  # lone & backgrounds the previous command
+            op = "&"
         else:
             buf.append(c)
         i += 1
     flush()
     return out
+
+
+def _split_raw(command: str) -> List[str]:
+    return [text for _, text in _split_ops(command)]
 
 
 def _tokens(segment: str) -> List[str]:
@@ -102,6 +116,7 @@ def _is_assignment(tok: str) -> bool:
 
 _KEYWORDS = frozenset({"then", "do", "else", "elif", "{", "!", "while", "until", "if"})
 _SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
+SHELLS = _SHELLS
 # Wrapper commands: options that take a value (the flags themselves are skipped).
 _WRAPPERS = {
     "sudo": {"-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U"},
@@ -160,6 +175,12 @@ def _positional(tool: str, args: List[str]) -> List[str]:
         if a.startswith("-") and len(a) > 1:
             if a in skip:
                 i += 1
+            elif not a.startswith("--"):
+                for j, ch in enumerate(a[1:], 1):  # cluster such as -sSLo FILE
+                    if "-" + ch in skip:
+                        if j == len(a) - 1:
+                            i += 1
+                        break
         else:
             out.append(a)
         i += 1
@@ -199,13 +220,8 @@ def _segment_hosts(toks: List[str]) -> Set[str]:
     text = " ".join(args)
     hosts: Set[str] = set()
 
-    if tool in _SHELLS:
-        for j, a in enumerate(args):
-            if a.startswith("-") and not a.startswith("--") and "c" in a and j + 1 < len(args):
-                return contacted_hosts(args[j + 1])
-        return hosts
-    if tool == "eval":
-        return contacted_hosts(text)
+    if tool in _SHELLS or tool == "eval":
+        return hosts  # commands() has already unwrapped their bodies
 
     if tool == "git":
         i = 0
@@ -290,11 +306,74 @@ def _substitutions(command: str) -> List[str]:
     return found
 
 
+EXEC_TOOLS = _SHELLS | {"perl", "ruby", "node", "source", "."}
+
+
+def _shell_body(toks: List[str]) -> Optional[str]:
+    """The command text a shell -c or eval segment runs, or None."""
+    tool = os.path.basename(toks[0])
+    args = toks[1:]
+    if tool == "eval":
+        return " ".join(args)
+    if tool in _SHELLS:
+        for j, a in enumerate(args):
+            if a.startswith("-") and not a.startswith("--") and "c" in a and j + 1 < len(args):
+                return args[j + 1]
+    return None
+
+
+def _walk(command: str, depth: int = 0, exec_subs: bool = False) -> List[Tuple[str, List[str]]]:
+    """(operator, tokens) for every command, `bash -c`, eval, $(...), backticks and
+    <(...) bodies unwrapped. The operator is what precedes the command: "|", "&&", ";",
+    and "exec-sub" for a command whose output a shell or eval runs."""
+    out: List[Tuple[str, List[str]]] = []
+    if depth > 4:
+        return out
+    prev: List[str] = []
+    for op, raw in _split_ops(command or ""):
+        toks = _strip_prefixes(_tokens(raw))
+        if not toks:
+            continue
+        if op == "(" and prev and prev[-1] == "<" and os.path.basename(prev[0]) in EXEC_TOOLS:
+            op = "exec-sub"  # bash <(curl ...)
+        body = _shell_body(toks)
+        if body is not None:
+            inner = _walk(body, depth + 1, True)
+            if inner:
+                inner[0] = (op, inner[0][1])
+            out.extend(inner)
+        else:
+            out.append((op, toks))
+        prev = toks
+    for inner_cmd in _substitutions(command or ""):
+        for op, toks in _walk(inner_cmd, depth + 1):
+            out.append(("exec-sub" if exec_subs else op, toks))
+    return out
+
+
+def commands(command: str) -> List[List[str]]:
+    """Every command in the text as a token list: wrappers (sudo, env...) stripped,
+    `bash -c` and eval bodies, $(...) and `...` substitutions and <(...) unwrapped."""
+    return [toks for _, toks in _walk(command)]
+
+
+def pipeline(command: str) -> List[Tuple[str, List[str]]]:
+    """Like commands(), with the operator that precedes each command."""
+    return _walk(command)
+
+
+def segment_hosts(toks: List[str]) -> Set[str]:
+    """Hosts one command (a token list from commands()) would contact."""
+    return _segment_hosts(toks)
+
+
+def drop_redirects(toks: List[str]) -> List[str]:
+    return _drop_redirects(toks)
+
+
 def contacted_hosts(command: str) -> Set[str]:
     command = command or ""
     hosts: Set[str] = set(m.lower() for m in _DEVTCP_RE.findall(command))
-    for toks in segments(command):
+    for toks in commands(command):
         hosts |= _segment_hosts(toks)
-    for inner in _substitutions(command):
-        hosts |= contacted_hosts(inner)
     return hosts

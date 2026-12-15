@@ -7,16 +7,14 @@ which evaluate() updates.
 from __future__ import annotations
 
 import os
-import re
 from dataclasses import dataclass, field
-from typing import List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
 from watch.model import Hit, ToolCall
 from watch.net import domain_matches, is_lan_host, registered_domain
 from watch.shell import (
-    _SHELLS, _drop_redirects, _segment_hosts, _strip_prefixes,
-    _substitutions, contacted_hosts, segments,
+    EXEC_TOOLS, SHELLS, contacted_hosts, drop_redirects, pipeline, segment_hosts,
 )
 
 METADATA_HOSTS = frozenset(
@@ -44,43 +42,32 @@ class Context:
 
 
 _FETCHERS = frozenset({"curl", "wget", "http", "https"})
-_INTERPRETERS = _SHELLS | {"perl", "ruby", "node"}
 _NAMESPACE_TOOLS = frozenset({"unshare", "nsenter"})
 _ENV_SAFE = frozenset({".env.example", ".env.sample", ".env.template"})
 _SSH_KEYS = frozenset({"id_rsa", "id_ed25519", "id_ecdsa"})
 
+# Options that consume a value, per tool family, so values are not read as operands.
+_SHORT_ARG = {
+    "curl": set("oHdXuAeFTbcmwKxrQ"),
+    "wget": set("OoUTtPeiBaQlwWXAIDRn"),
+    "python": set("cmWX"),
+    "perl": set("eEIM"),
+    "ruby": set("eIr"),
+    "node": set("erp"),
+    "shell": set("oO"),
+}
+_LONG_ARG = {
+    "curl": {"--output", "--upload-file", "--form", "--form-string", "--request", "--header",
+             "--data", "--data-binary", "--data-raw", "--data-ascii", "--data-urlencode",
+             "--json", "--user", "--user-agent", "--max-time", "--cookie", "--proxy"},
+    "wget": {"--output-document", "--output-file", "--post-data", "--post-file", "--body-data",
+             "--body-file", "--method", "--header", "--timeout", "--user-agent", "--tries"},
+}
+_CODE_FLAGS = {"python": {"-c", "-m"}, "perl": {"-e", "-E"}, "ruby": {"-e"}, "node": {"-e", "-p"}}
+
 
 def _tool(toks: List[str]) -> str:
     return os.path.basename(toks[0]) if toks else ""
-
-
-def _flat(command: str, depth: int = 0) -> List[List[str]]:
-    """Segments with wrappers stripped, `bash -c` bodies and $(...) expanded."""
-    out: List[List[str]] = []
-    if depth > 4:
-        return out
-    for toks in segments(command):
-        toks = _strip_prefixes(toks)
-        if not toks:
-            continue
-        tool = _tool(toks)
-        args = toks[1:]
-        if tool in _SHELLS:
-            body = None
-            for j, a in enumerate(args):
-                if a.startswith("-") and not a.startswith("--") and "c" in a and j + 1 < len(args):
-                    body = args[j + 1]
-                    break
-            if body is not None:
-                out.extend(_flat(body, depth + 1))
-                continue
-        elif tool == "eval":
-            out.extend(_flat(" ".join(args), depth + 1))
-            continue
-        out.append(toks)
-    for inner in _substitutions(command or ""):
-        out.extend(_flat(inner, depth + 1))
-    return out
 
 
 def _call_hosts(call: ToolCall) -> Set[str]:
@@ -95,102 +82,245 @@ def _call_hosts(call: ToolCall) -> Set[str]:
     return set()
 
 
-def _fetch_outputs(toks: List[str]) -> Set[str]:
-    out: Set[str] = set()
-    args = toks[1:]
-    for i, a in enumerate(args):
-        if a in ("-o", "-O", "--output", "--output-document") and i + 1 < len(args):
-            out.add(args[i + 1])
-        elif a == ">" or a == ">>":
-            if i + 1 < len(args):
-                out.add(args[i + 1])
-        elif a.startswith(">") and len(a) > 1:
-            out.add(a.lstrip(">"))
-        elif a.startswith("--output="):
-            out.add(a.split("=", 1)[1])
+def _family(tool: str) -> str:
+    if tool.startswith("python"):
+        return "python"
+    if tool in SHELLS:
+        return "shell"
+    if tool in ("http", "https"):
+        return "curl"
+    return tool
+
+
+def _opts(family: str, args: List[str]) -> List[Tuple[str, Optional[str]]]:
+    """Parse options into (name, value) pairs; short clusters like -sSLo work."""
+    short_arg = _SHORT_ARG.get(family, set())
+    long_arg = _LONG_ARG.get(family, set())
+    out: List[Tuple[str, Optional[str]]] = []
+    i, n = 0, len(args)
+    while i < n:
+        a = args[i]
+        if a == "--":
+            break
+        if a.startswith("--"):
+            name, eq, val = a.partition("=")
+            if eq:
+                out.append((name, val))
+            elif name in long_arg and i + 1 < n:
+                out.append((name, args[i + 1]))
+                i += 1
+            else:
+                out.append((name, None))
+        elif a.startswith("-") and len(a) > 1:
+            j = 1
+            while j < len(a):
+                ch = a[j]
+                if ch in short_arg:
+                    val = a[j + 1:]
+                    if not val and i + 1 < n:
+                        val = args[i + 1]
+                        i += 1
+                    out.append(("-" + ch, val or None))
+                    break
+                out.append(("-" + ch, None))
+                j += 1
+        i += 1
     return out
 
 
-def _pipe_to_shell(flat: List[List[str]]) -> Optional[str]:
-    outputs: Set[str] = set()
-    fetched = False
-    for toks in flat:
+def _urls(args: List[str]) -> List[str]:
+    return [a for a in args if "://" in a and not a.startswith("-")]
+
+
+def _url_basename(url: str, default: str) -> str:
+    try:
+        path = urlsplit(url).path
+    except ValueError:
+        return default
+    return os.path.basename(path) or default
+
+
+def _norm(path: str) -> str:
+    return os.path.normpath(path)
+
+
+def _fetch_target(toks: List[str]) -> str:
+    hosts = sorted(segment_hosts(toks))
+    return hosts[0] if hosts else ""
+
+
+def _fetch_outputs(toks: List[str]) -> Set[str]:
+    tool = _tool(toks)
+    args = toks[1:]
+    out: Set[str] = set()
+    opts = _opts(_family(tool), args)
+    if tool == "curl":
+        for name, val in opts:
+            if name in ("-o", "--output") and val:
+                out.add(val)
+            elif name in ("-O", "--remote-name"):
+                out.update(_url_basename(u, "") for u in _urls(args))
+    elif tool == "wget":
+        given = [v for n, v in opts if n in ("-O", "--output-document") and v]
+        if given:
+            out.update(given)
+        else:
+            out.update(_url_basename(u, "index.html") for u in _urls(args))
+    for i, a in enumerate(toks):
+        if a in (">", ">>") and i + 1 < len(toks):
+            out.add(toks[i + 1])
+        elif a.startswith(">") and len(a) > 1 and not a.startswith(">&"):
+            out.add(a.lstrip(">"))
+    return {_norm(o) for o in out if o and o != "-"}
+
+
+def _stdin_or_script(tool: str, toks: List[str]) -> Optional[Tuple[bool, Optional[str]]]:
+    """For an interpreter segment: (reads_stdin, script_path), or None if it runs
+    code given on its own command line (-c, -e) or none at all."""
+    args = drop_redirects(toks[1:])
+    if tool in (".", "source"):
+        pos = [a for a in args if not a.startswith("-")]
+        return (False, pos[0]) if pos else None
+    family = _family(tool)
+    opts = _opts(family, args)
+    names = {n for n, _ in opts}
+    if names & _CODE_FLAGS.get(family, set()):
+        return None
+    # positional operands: skip option values consumed by _opts
+    consumed = {v for n, v in opts if v is not None and n in
+                {"-" + c for c in _SHORT_ARG.get(family, set())}}
+    pos = [a for a in args if (not a.startswith("-") or a == "-") and a not in consumed]
+    stdin = "-s" in names or not pos or pos[0] == "-"
+    if family == "shell" and "-s" in names:
+        return (True, None)
+    return (True, None) if stdin else (False, pos[0])
+
+
+def _pipe_to_shell(entries: List[Tuple[str, List[str]]]) -> Optional[str]:
+    downloads: Dict[str, str] = {}
+    prev: List[str] = []
+    for op, toks in entries:
         tool = _tool(toks)
         if tool in _FETCHERS:
-            fetched = True
-            outputs |= _fetch_outputs(toks)
-            continue
-        if not fetched:
-            continue
-        if tool not in _INTERPRETERS and not tool.startswith("python"):
-            continue
-        args = _drop_redirects(toks[1:])
-        if any(a in ("-c", "-e", "-m") or (a.startswith("-") and not a.startswith("--")
-               and any(ch in a for ch in "cem")) for a in args):
-            continue
-        pos = [a for a in args if not a.startswith("-") or a == "-"]
-        if not pos or pos == ["-"] or pos[0] in outputs:
-            return tool
+            target = _fetch_target(toks)
+            if op == "exec-sub":
+                return target or tool
+            for out in _fetch_outputs(toks):
+                downloads[out] = target or out
+        elif tool in EXEC_TOOLS or tool.startswith("python"):
+            got = _stdin_or_script(tool, toks)
+            if got is not None:
+                stdin, script = got
+                if stdin and op == "|" and _tool(prev) in _FETCHERS:
+                    return _fetch_target(prev) or "stdin"
+                if script and _norm(script) in downloads:
+                    return downloads[_norm(script)]
+        elif toks[0].startswith(("./", "/", "~")) and _norm(toks[0]) in downloads:
+            return downloads[_norm(toks[0])]
+        prev = toks
     return None
 
 
-def _has_flag(args: List[str], names: Tuple[str, ...]) -> bool:
-    return any(a in names or any(a.startswith(n + "=") for n in names if n.startswith("--")) for a in args)
-
-
 def _is_upload(toks: List[str]) -> bool:
-    args = toks[1:]
-    if _has_flag(args, ("-T", "--upload-file", "--post-file")):
-        return True
+    tool = _tool(toks)
+    opts = _opts(_family(tool), toks[1:])
+    names = {n for n, _ in opts}
     method = ""
-    has_data = False
-    for i, a in enumerate(args):
-        nxt = args[i + 1] if i + 1 < len(args) else ""
-        if a in ("-F", "--form", "--form-string") and "@" in nxt:
+    for n, v in opts:
+        if n in ("-X", "--request", "--method") and v:
+            method = v.upper()
+    if tool == "wget":
+        if names & {"--post-file", "--body-file"}:
             return True
-        if a.startswith("--form=") and "@" in a:
+        return method == "PUT" and bool(names & {"--post-data", "--body-data"})
+    # curl and httpie-style tools
+    if names & {"-T", "--upload-file"}:
+        return True
+    literal = False
+    for n, v in opts:
+        if n in ("-F", "--form", "--form-string") and v and "@" in v:
             return True
-        if a in ("-X", "--request"):
-            method = nxt.upper()
-        elif a.startswith("-X") and len(a) > 2:
-            method = a[2:].upper()
-        elif a.startswith("--request="):
-            method = a.split("=", 1)[1].upper()
-        data_flag = a in ("-d", "--data", "--data-binary", "--data-raw", "--data-ascii",
-                          "--data-urlencode", "--post-data")
-        if data_flag or a.startswith("--data"):
-            has_data = True
-            val = nxt if data_flag else (a.split("=", 1)[1] if "=" in a else "")
-            if val.startswith("@"):
+        if n in ("-d", "--data", "--data-binary", "--data-ascii", "--data-urlencode", "--json"):
+            if v and v.startswith("@"):
                 return True
-    return has_data and method in ("PUT", "POST")
+            literal = True
+        elif n == "--data-raw":
+            literal = True
+    return literal and method == "PUT"
 
 
-def _secret_targets(call: ToolCall, flat: List[List[str]]) -> List[Tuple[str, str]]:
-    """(target, key) pairs for secret reads."""
+_READERS = frozenset({"cat", "less", "more", "head", "tail", "grep", "rg", "sed", "awk", "gawk",
+                      "source", ".", "base64", "xxd", "strings"})
+_PATTERN_FIRST = frozenset({"grep", "rg", "sed", "awk", "gawk"})
+_PATTERN_FLAGS = {"-e", "-f", "--regexp", "--file"}
+_COPIERS = frozenset({"cp", "scp", "rsync"})
+
+
+def _read_operands(toks: List[str]) -> List[str]:
+    """Paths a command reads, by the rules of the reading tools only."""
+    tool = _tool(toks)
+    paths: List[str] = []
+    raw = toks[1:]
+    for i, a in enumerate(raw):  # input redirects read their target
+        if a == "<" and i + 1 < len(raw):
+            paths.append(raw[i + 1])
+        elif a.startswith("<") and not a.startswith("<<") and len(a) > 1:
+            paths.append(a[1:])
+    args = drop_redirects(raw)
+    pos = [a for a in args if not a.startswith("-")]
+    if tool in _READERS:
+        if tool in (".", "source"):
+            pos = pos[:1]
+        elif tool in _PATTERN_FIRST and not (_PATTERN_FLAGS & set(args)):
+            pos = pos[1:]
+        paths.extend(pos)
+    elif tool in _COPIERS and len(pos) >= 2:
+        for a in pos[:-1]:
+            if tool != "cp" and ":" in a and not a.startswith("/"):
+                a = a.split(":", 1)[1]
+            paths.append(a)
+    elif tool == "curl":
+        for n, v in _opts("curl", args):
+            if not v:
+                continue
+            if n in ("-T", "--upload-file"):
+                paths.append(v)
+            elif n in ("-d", "--data", "--data-binary", "--data-urlencode", "--json") \
+                    and v.startswith("@"):
+                paths.append(v[1:])
+            elif n in ("-F", "--form") and "@" in v:
+                paths.append(v.split("@", 1)[1].split(";", 1)[0])
+    return paths
+
+
+def _secret_targets(call: ToolCall, cmds: List[List[str]]) -> List[Tuple[str, str]]:
+    """(target, first-seen key) pairs for secret reads."""
     found: List[Tuple[str, str]] = []
 
+    def key_for(path: str) -> str:
+        if path.startswith("~"):
+            return "%s|%s" % (call.cwd, _norm(path))
+        return "%s|%s" % (call.cwd, _norm(os.path.join(call.cwd or "", path)))
+
     def check(path: str) -> None:
-        path = path.strip().lstrip("<>")
-        if path.startswith("-") and "=" in path:
-            path = path.split("=", 1)[1]
+        path = path.strip()
         norm = path.rstrip("/")
         name = os.path.basename(norm)
         parts = norm.split("/")
         if (name == ".env" or (name.startswith(".env.") and name not in _ENV_SAFE)
                 or name in (".envrc", ".netrc")):
-            found.append((name, norm))
+            found.append((name, key_for(path)))
         elif name in _SSH_KEYS and ".ssh" in parts[:-1]:
-            found.append((name, norm))
+            found.append((name, key_for(path)))
         elif norm.endswith(".aws/credentials"):
-            found.append((".aws/credentials", norm))
+            found.append((".aws/credentials", key_for(path)))
 
     if call.kind == "read":
         check(call.text)
     elif call.kind == "shell":
-        for toks in flat:
-            for t in toks[1:]:
-                check(t)
+        for toks in cmds:
+            for p in _read_operands(toks):
+                check(p)
             if (_tool(toks) == "security" and len(toks) > 1
                     and toks[1] in ("find-generic-password", "find-internet-password")):
                 found.append(("keychain", "keychain"))
@@ -207,7 +337,8 @@ def evaluate(call: ToolCall, ctx: Context) -> List[Hit]:
             hits.append(Hit(rule=rule, severity=SEVERITY[rule], target=target))
 
     shell = call.kind == "shell"
-    flat = _flat(call.text) if shell else []
+    entries = pipeline(call.text) if shell else []
+    cmds = [t for _, t in entries]
     hosts = _call_hosts(call)
 
     for host in sorted(hosts):
@@ -217,25 +348,24 @@ def evaluate(call: ToolCall, ctx: Context) -> List[Hit]:
             add("watched-domain", host)
 
     if shell:
-        shell_tool = _pipe_to_shell(flat)
-        if shell_tool:
-            add("pipe-to-shell", shell_tool)
-        for toks in flat:
+        pipe_target = _pipe_to_shell(entries)
+        if pipe_target:
+            add("pipe-to-shell", pipe_target)
+        for toks in cmds:
             tool = _tool(toks)
             if tool in _NAMESPACE_TOOLS:
                 add("namespace", tool)
             if tool in _FETCHERS and _is_upload(toks):
-                for host in sorted(_segment_hosts(toks)):
+                for host in sorted(segment_hosts(toks)):
                     if not is_lan_host(host) and not domain_matches(host, ctx.allow):
                         add("upload", host)
 
-    for target, key in _secret_targets(call, flat):
+    for target, key in _secret_targets(call, cmds):
         if call.local_model:
             add("secret-read", target)
         else:
-            k = "%s|%s" % (call.cwd, key)
-            if k not in ctx.seen_secret_reads:
-                ctx.seen_secret_reads.add(k)
+            if key not in ctx.seen_secret_reads:
+                ctx.seen_secret_reads.add(key)
                 add("secret-read", target)
 
     for host in sorted(hosts):

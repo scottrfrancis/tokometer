@@ -77,3 +77,14 @@ def test_command_substitution_inside_double_quotes():
     assert contacted_hosts("echo '$(curl https://x.example)'") == set()
     msg = 'git commit -m "$(cat <<\'EOF\'\nsee https://x.example\nEOF\n)"'
     assert contacted_hosts(msg) == set()
+
+
+def test_commands_unwraps_shell_c_eval_and_substitutions():
+    from watch.shell import commands
+    flat = [c[0] for c in commands("sudo bash -c 'cat a; ls' && eval \"id\" && echo $(whoami)")]
+    assert {"cat", "ls", "id", "whoami", "echo"} <= set(flat)
+    assert "bash" not in flat and "sudo" not in flat
+
+
+def test_combined_short_flags_do_not_leak_their_value_as_a_host():
+    assert contacted_hosts("curl -sSLo i.sh https://x.example/i.sh") == {"x.example"}
