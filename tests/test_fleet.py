@@ -629,3 +629,9 @@ def test_a_first_run_with_a_failed_reader_is_one_part_of_the_kata_line():
 
     assert _by(r)["gpu"].watch == "first run (omp failed)"
     assert _watch_lines(r) == [":mag: Watch: 0 new (gpu: first run, omp failed)"]
+
+
+def test_a_watch_row_with_malformed_readers_still_reports():
+    r = _watch_report([watch_row("gpu", WATCH_AT, {"upload": 1}, high=1, readers=["omp"])])
+
+    assert _by(r)["gpu"].watch == "1 new, 1 high"

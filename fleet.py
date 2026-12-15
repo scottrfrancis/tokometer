@@ -161,12 +161,14 @@ def load(records: Iterable[dict], *, commits: Iterable[dict] = (),
             continue
         if meta.get("source") == "watch":
             # one counts-only row per run; the run's own time orders runs, not the push time
+            readers = meta.get("readers")
+            readers = {str(k): str(v) for k, v in readers.items()} if isinstance(readers, dict) else {}
             con.execute("INSERT OR IGNORE INTO watch VALUES (?,?,?,?,?,?,?)",
                         (r["host"], _iso(meta.get("run_at") or r["ts"]), _iso(r.get("arrived_at")),
                          int(bool(meta.get("backfill"))),
                          json.dumps(meta.get("counts") or {}, sort_keys=True),
                          int(meta.get("high") or 0),
-                         json.dumps(meta.get("readers") or {}, sort_keys=True)))
+                         json.dumps(readers, sort_keys=True)))
             continue
         con.execute(USAGE_INSERT, (
             r["uid"], _iso(r["ts"]), r["harness"], r.get("provider") or meta.get("provider"),
