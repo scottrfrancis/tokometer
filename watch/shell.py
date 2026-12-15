@@ -38,7 +38,8 @@ _ARG_OPTS["ncat"] = _ARG_OPTS["nc"]
 _ARG_OPTS["http"] = _ARG_OPTS["https"] = _ARG_OPTS["curl"]
 
 
-_HEREDOC_RE = re.compile(r"<<(?!<)-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+# `<<WORD` opens a heredoc; `<<<WORD` is a here-string, whose following lines are commands.
+_HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 
 
 def strip_heredocs(command: str) -> str:
@@ -176,8 +177,6 @@ def _strip_prefixes(toks: List[str]) -> List[str]:
                 i += 2 if toks[i] in takes else 1
             if name == "timeout" and i < len(toks) and re.match(r"^\d", toks[i]):
                 i += 1
-            if name == "stdbuf":
-                pass
         else:
             break
     return toks[i:]
@@ -303,7 +302,9 @@ def _segment_hosts(toks: List[str]) -> Set[str]:
 
 
 def _substitutions(command: str) -> List[str]:
-    """Bodies of $(...) and `...` outside single quotes, double-quoted ones included."""
+    """Bodies of the outermost $(...) and `...` outside single quotes, double-quoted ones
+    included. Substitutions nested inside a body are found when _walk reads that body, so
+    each level of nesting is scanned once."""
     found: List[str] = []
     quote = ""
     i, n = 0, len(command)
@@ -324,6 +325,7 @@ def _substitutions(command: str) -> List[str]:
                 depth += {"(": 1, ")": -1}.get(command[j], 0)
                 j += 1
             found.append(command[i + 2:j - 1 if depth == 0 else j])
+            i = j - 1
         elif c == "`":
             j = command.find("`", i + 1)
             j = n if j < 0 else j
@@ -358,12 +360,17 @@ def _is_one_substitution(body: str) -> bool:
     return one and len(_substitutions(b)) == 1
 
 
+# How deep _walk follows `bash -c`, eval and $(...) nesting. Each level is read once, so a
+# deeper command costs time in proportion to its length; past the cap the text is not read.
+_MAX_DEPTH = 20
+
+
 def _walk(command: str, depth: int = 0, exec_subs: bool = False) -> List[Tuple[str, List[str]]]:
     """(operator, tokens) for every command, `bash -c`, eval, $(...), backticks and
     <(...) bodies unwrapped. The operator is what precedes the command: "|", "&&", ";",
     and "exec-sub" for a command whose output a shell or eval runs."""
     out: List[Tuple[str, List[str]]] = []
-    if depth > 4:
+    if depth > _MAX_DEPTH:
         return out
     command = strip_heredocs(command or "")
     prev: List[str] = []

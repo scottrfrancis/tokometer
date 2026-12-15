@@ -257,7 +257,10 @@ call to each new destination. The first run seeds what it has seen and reports o
 
 Two plain-text lists live in `~/.tokometer/`, one domain per line with `#` comments:
 `watch-allow.txt` for destinations to ignore and `watch-domains.txt` for domains to flag (copy
-`watch-domains.example` to start). Commands never leave the machine: hits are stored in the local
+`watch-domains.example` to start). Loopback, `*.local` names and private and Tailscale
+(100.64.0.0/10) addresses count as your network. Tailscale `*.ts.net` names do not, because a Funnel
+name is reachable from the internet: put your own tailnet name, such as `tail1234.ts.net`, in
+`watch-allow.txt`. Commands never leave the machine: hits are stored in the local
 ledger, and the push carries only counts and rule names. The watch reads transcripts and never runs,
 fetches or resolves anything in them. A watch failure does not stop the harvest, report or push.
 

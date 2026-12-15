@@ -30,7 +30,16 @@ def registered_domain(host: str) -> str:
     return ".".join(labels[-keep:])
 
 
+# collectors.omp counts *.ts.net as self-hosted, which is right for a model endpoint. As a
+# destination it is not: a Tailscale Funnel name is reachable from the internet, so the
+# watch treats tailnet names as off the LAN. Tailnet addresses (100.64.0.0/10) stay LAN.
+# Owners add their own tailnet name to watch-allow.txt.
+_NOT_LAN_SUFFIXES = (".ts.net",)
+
+
 def is_lan_host(host: str) -> bool:
+    """Whether a destination is on this machine or the LAN, for the upload and
+    new-destination rules. Model endpoints use collectors.omp.is_self_hosted instead."""
     host = host.strip().lower()
     if not host or any(c in host for c in "/@ \t\r\n\\"):
         return False
@@ -44,6 +53,8 @@ def is_lan_host(host: str) -> bool:
         if not port.isdigit():
             return False
     if "[" in host or "]" in host:
+        return False
+    if host.rstrip(".").endswith(_NOT_LAN_SUFFIXES):
         return False
     if ":" in host:
         if not _is_ip(host):

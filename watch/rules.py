@@ -6,6 +6,7 @@ which evaluate() updates.
 """
 from __future__ import annotations
 
+import ipaddress
 import os
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Set, Tuple
@@ -20,6 +21,26 @@ from watch.shell import (
 METADATA_HOSTS = frozenset(
     {"169.254.169.254", "fd00:ec2::254", "100.100.100.200", "metadata.google.internal"}
 )
+
+
+
+def _numeric_host(host: str) -> str:
+    """A numeric host in the form METADATA_HOSTS uses, so `2852039166`, `0xA9FEA9FE`,
+    `::ffff:169.254.169.254` and `fd00:ec2:0::254` compare equal to their usual spelling.
+    Any other host comes back as it was."""
+    text = host.strip("[]").lower()
+    try:
+        if text.isdigit():
+            addr = ipaddress.ip_address(int(text))
+        elif text.startswith("0x") and len(text) > 2:
+            addr = ipaddress.ip_address(int(text, 16))
+        else:
+            addr = ipaddress.ip_address(text)
+    except ValueError:
+        return host
+    mapped = getattr(addr, "ipv4_mapped", None)
+    return str(mapped or addr)
+
 
 SEVERITY = {
     "metadata": "high",
@@ -363,7 +384,7 @@ def evaluate(call: ToolCall, ctx: Context) -> List[Hit]:
     hosts = _call_hosts(call)
 
     for host in sorted(hosts):
-        if host in METADATA_HOSTS:
+        if host in METADATA_HOSTS or _numeric_host(host) in METADATA_HOSTS:
             add("metadata", host)
         if domain_matches(host, ctx.watched):
             add("watched-domain", host)

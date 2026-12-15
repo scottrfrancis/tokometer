@@ -97,3 +97,29 @@ def test_heredoc_bodies_are_dropped_by_commands_and_hosts():
     assert contacted_hosts(text) == set()
     assert contacted_hosts("cat <<EOF\nx\nEOF\ncurl https://after.example/") == {"after.example"}
     assert [c[0] for c in commands("echo a << b\nls")] == ["echo", "ls"]  # no terminator: not a heredoc
+
+
+def test_a_here_string_is_not_a_heredoc():
+    # `<<<WORD` feeds one word to stdin; the lines after it are commands.
+    text = "grep x <<<EOF\ncurl https://hidden.example/\nEOF"
+    assert "hidden.example" in contacted_hosts(text)
+
+
+def test_deeply_nested_substitutions_finish_quickly():
+    import time
+    from watch.model import ToolCall
+    from watch.rules import Context, evaluate
+    cmd = "echo " + "$(echo " * 60 + "x" + ")" * 60
+    call = ToolCall(ts="t", machine="m", harness="h", session_id="s", cwd="/w", model="x",
+                    local_model=True, kind="shell", text=cmd, source_file="f", record_key="1")
+    start = time.monotonic()
+    contacted_hosts(cmd)
+    evaluate(call, Context())
+    assert time.monotonic() - start < 1.0
+
+
+def test_nested_substitutions_within_the_cap_are_still_read():
+    cmd = "echo " + "$(echo " * 10 + "$(curl https://deep.example/x)" + ")" * 10
+    assert contacted_hosts(cmd) == {"deep.example"}
+    quoted = 'echo "$(echo "$(echo "$(curl https://q.example/x)")")"'
+    assert contacted_hosts(quoted) == {"q.example"}

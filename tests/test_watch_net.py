@@ -42,3 +42,10 @@ def test_loopback_v6_bare_and_bracketed():
     assert is_lan_host("::1")
     assert is_lan_host("[::1]")
     assert is_lan_host("[::1]:8080")
+
+
+def test_tailnet_names_are_not_lan_but_tailnet_addresses_are():
+    assert not is_lan_host("box.tail1234.ts.net")
+    assert not is_lan_host("box.tail1234.ts.net:443")
+    assert is_lan_host("100.101.102.103")
+    assert is_lan_host("100.64.0.1")
