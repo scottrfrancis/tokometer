@@ -1,0 +1,6 @@
+providers:
+  studio-local:
+    baseUrl: http://studio.local:8080/v1
+    api: openai-completions
+  cloudco:
+    baseUrl: https://api.anthropic.com
