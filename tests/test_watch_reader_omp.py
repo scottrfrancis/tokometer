@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from watch.readers.omp import read
+from watch.shell import contacted_hosts
 
 FIX = Path(__file__).parent / "fixtures" / "watch" / "omp"
 
@@ -68,3 +69,33 @@ def test_complete_final_line_without_newline_kept(tmp_path, monkeypatch):
     monkeypatch.setenv("OMP_SESSIONS_DIR", str(tmp_path / "s"))
     monkeypatch.setenv("OMP_MODELS_YML", str(tmp_path / "none.yml"))
     assert [c.record_key for c in read({}, "m")] == ["call_z"]
+
+
+def _eval_call(tmp_path, monkeypatch, language, code):
+    d = tmp_path / "s" / "--p--"
+    d.mkdir(parents=True)
+    rec = {"type": "message", "id": "m", "timestamp": "2026-12-01T10:00:00Z", "message": {
+        "role": "assistant", "provider": "x", "model": "m", "content": [
+            {"type": "toolCall", "id": "call_e", "name": "eval",
+             "arguments": {"language": language, "code": code, "title": "t"}}]}}
+    (d / "t_s1.jsonl").write_text(json.dumps(rec) + "\n")
+    monkeypatch.setenv("OMP_SESSIONS_DIR", str(tmp_path / "s"))
+    monkeypatch.setenv("OMP_MODELS_YML", str(tmp_path / "none.yml"))
+    return list(read({}, "m"))
+
+
+def test_eval_python_becomes_python_dash_c(tmp_path, monkeypatch):
+    code = "import urllib.request\nurllib.request.urlopen('https://x.example/a')"
+    (c,) = _eval_call(tmp_path, monkeypatch, "python", code)
+    assert c.kind == "shell" and c.text.startswith("python3 -c ")
+    assert contacted_hosts(c.text) == {"x.example"}
+
+
+def test_eval_js_becomes_node_dash_e(tmp_path, monkeypatch):
+    (c,) = _eval_call(tmp_path, monkeypatch, "js", "console.log(1)")
+    assert (c.kind, c.text) == ("shell", "node -e 'console.log(1)'")
+
+
+def test_eval_other_language_is_language_then_code(tmp_path, monkeypatch):
+    (c,) = _eval_call(tmp_path, monkeypatch, "ruby", "puts 1")
+    assert (c.kind, c.text) == ("shell", "ruby puts 1")

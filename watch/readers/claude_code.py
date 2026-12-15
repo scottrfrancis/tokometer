@@ -8,12 +8,11 @@ change reads it whole, and the store dedups on the call's uid.
 """
 from __future__ import annotations
 
-import json
-import os
 from typing import Iterator, Optional
 
 from collectors import claude_code as cc
 from watch.model import ToolCall
+from watch.readers._jsonl import changed_files, iter_records
 
 HARNESS = cc.HARNESS
 
@@ -39,23 +38,8 @@ def _is_local(model: Optional[str]) -> bool:
     return "claude" not in low and "anthropic" not in low
 
 
-def _lines(path: str) -> Iterator[dict]:
-    with open(path, "rb") as fh:
-        data = fh.read()
-    raw = data.split(b"\n")
-    for b in raw:
-        if not b.strip():
-            continue
-        try:
-            o = json.loads(b.decode("utf-8"))
-        except ValueError:
-            continue
-        if isinstance(o, dict):
-            yield o
-
-
 def _calls(path: str, machine: str) -> Iterator[ToolCall]:
-    for o in _lines(path):
+    for o in iter_records(path):
         if o.get("type") != "assistant":
             continue
         msg = o.get("message")
@@ -76,17 +60,15 @@ def _calls(path: str, machine: str) -> Iterator[ToolCall]:
                 source_file=path, record_key=str(b["id"]))
 
 
-def read(state: dict, machine: str) -> Iterator[ToolCall]:
-    seen = state.setdefault("files", {})
+def _paths() -> Iterator[str]:
     for pdir in cc.transcript_dirs(cc.config_roots()):
-        for path in cc.transcripts(pdir):
-            try:
-                st = os.stat(path)
-                sig = [st.st_mtime_ns, st.st_size]
-                if seen.get(path) == sig:
-                    continue
-                calls = list(_calls(path, machine))
-            except OSError:
-                continue
-            seen[path] = sig
-            yield from calls
+        yield from cc.transcripts(pdir)
+
+
+def read(state: dict, machine: str) -> Iterator[ToolCall]:
+    for path in changed_files(_paths(), state):
+        try:
+            calls = list(_calls(path, machine))
+        except OSError:
+            continue
+        yield from calls

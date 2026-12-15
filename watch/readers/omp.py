@@ -11,12 +11,13 @@ unparseable line (a partial write) is skipped; the store dedups on the call id.
 from __future__ import annotations
 
 import glob
-import json
 import os
+import shlex
 from typing import Iterator, Optional
 
 from collectors import omp as collector
 from watch.model import ToolCall
+from watch.readers._jsonl import changed_files, iter_records
 
 HARNESS = collector.HARNESS
 
@@ -27,8 +28,25 @@ _KEYS = {
     "web_fetch": ("fetch", "url"),
 }
 
+_RUNNERS = {"python": "python3 -c", "python3": "python3 -c", "py": "python3 -c",
+            "js": "node -e", "javascript": "node -e", "node": "node -e"}
+
+
+def _eval_text(args: dict) -> Optional[str]:
+    """The shell line that would run an eval call's code."""
+    code, lang = args.get("code"), str(args.get("language") or "python").strip()
+    if not isinstance(code, str) or not code:
+        return None
+    runner = _RUNNERS.get(lang.lower())
+    if runner:
+        return "%s %s" % (runner, shlex.quote(code))
+    return "%s %s" % (lang, code)
+
 
 def _kind_text(name: str, args: dict) -> Optional[tuple]:
+    if name == "eval":
+        text = _eval_text(args)
+        return ("shell", text) if text else None
     spec = _KEYS.get(name)
     if spec is None:
         return None
@@ -46,17 +64,7 @@ def _files(root: str) -> list:
 def _calls(path: str, machine: str, local: set) -> Iterator[ToolCall]:
     session_id = os.path.basename(path).rsplit("_", 1)[-1][:-len(".jsonl")]
     cwd = None
-    with open(path, "rb") as fh:
-        data = fh.read()
-    for b in data.split(b"\n"):
-        if not b.strip():
-            continue
-        try:
-            o = json.loads(b.decode("utf-8"))
-        except ValueError:
-            continue
-        if not isinstance(o, dict):
-            continue
+    for o in iter_records(path):
         if o.get("type") == "session":
             session_id = o.get("id") or session_id
             cwd = o.get("cwd") or cwd
@@ -82,19 +90,13 @@ def _calls(path: str, machine: str, local: set) -> Iterator[ToolCall]:
 
 
 def read(state: dict, machine: str) -> Iterator[ToolCall]:
-    seen = state.setdefault("files", {})
     files = _files(collector.sessions_dir())
     if not files:
         return
     local = collector.self_hosted_providers()
-    for path in files:
+    for path in changed_files(files, state):
         try:
-            st = os.stat(path)
-            sig = [st.st_mtime_ns, st.st_size]
-            if seen.get(path) == sig:
-                continue
             calls = list(_calls(path, machine, local))
         except OSError:
             continue
-        seen[path] = sig
         yield from calls
