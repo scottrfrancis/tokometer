@@ -2,7 +2,8 @@
 
 iter_records yields each parseable JSON object in a file; a blank, unparseable
 or non-object line (a partial write at the tail) is skipped, and a complete
-final line without a newline is kept. changed_files yields only paths whose
+final line without a newline is kept. Optional needles
+(raw byte strings) skip a line that holds none of them without parsing it. changed_files yields only paths whose
 [mtime_ns, size] differ from state["files"], recording the new signature once
 the caller has finished with the path.
 """
@@ -10,14 +11,17 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Iterable, Iterator
+from typing import Iterable, Iterator, Sequence
 
 
-def iter_records(path: str) -> Iterator[dict]:
+def iter_records(path: str, needles: Sequence[bytes] = ()) -> Iterator[dict]:
+    """With needles, a line holding none of them is skipped before json.loads."""
     with open(path, "rb") as fh:
         data = fh.read()
     for b in data.split(b"\n"):
         if not b.strip():
+            continue
+        if needles and not any(n in b for n in needles):
             continue
         try:
             o = json.loads(b.decode("utf-8"))

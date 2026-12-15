@@ -43,7 +43,7 @@ def _eval_text(args: dict) -> Optional[str]:
     return "%s %s" % (lang, code)
 
 
-def _kind_text(name: str, args: dict) -> Optional[tuple]:
+def kind_text(name: str, args: dict) -> Optional[tuple]:
     if name == "eval":
         text = _eval_text(args)
         return ("shell", text) if text else None
@@ -79,7 +79,7 @@ def _calls(path: str, machine: str, local: set) -> Iterator[ToolCall]:
             if not isinstance(blk, dict) or blk.get("type") != "toolCall" or not blk.get("id"):
                 continue
             args = blk.get("arguments")
-            kt = _kind_text(str(blk.get("name") or ""), args if isinstance(args, dict) else {})
+            kt = kind_text(str(blk.get("name") or ""), args if isinstance(args, dict) else {})
             if kt is None:
                 continue
             yield ToolCall(

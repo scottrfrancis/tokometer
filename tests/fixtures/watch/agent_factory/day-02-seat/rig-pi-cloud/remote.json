@@ -1,0 +1,1 @@
+{"host": "lab", "server": "llama.cpp", "llama_image": "registry.example/llama@sha256:00", "model_sha256": "00", "omp_version": "0.0.0", "container_wall_seconds": 10.0, "dropout": null}

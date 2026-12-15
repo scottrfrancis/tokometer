@@ -17,7 +17,7 @@ from watch.readers._jsonl import changed_files, iter_records
 HARNESS = cc.HARNESS
 
 
-def _kind_text(name: str, inp: dict) -> Optional[tuple]:
+def kind_text(name: str, inp: dict) -> Optional[tuple]:
     if name in ("Bash", "Monitor"):
         text, kind = inp.get("command"), "shell"
     elif name == "WebFetch" or name.endswith("navigate"):
@@ -31,7 +31,7 @@ def _kind_text(name: str, inp: dict) -> Optional[tuple]:
     return kind, text
 
 
-def _is_local(model: Optional[str]) -> bool:
+def is_local(model: Optional[str]) -> bool:
     if not model or model == "<synthetic>":
         return False
     low = model.lower()
@@ -50,13 +50,13 @@ def _calls(path: str, machine: str) -> Iterator[ToolCall]:
             if not isinstance(b, dict) or b.get("type") != "tool_use" or not b.get("id"):
                 continue
             inp = b.get("input")
-            kt = _kind_text(str(b.get("name") or ""), inp if isinstance(inp, dict) else {})
+            kt = kind_text(str(b.get("name") or ""), inp if isinstance(inp, dict) else {})
             if kt is None:
                 continue
             yield ToolCall(
                 ts=o.get("timestamp") or "", machine=machine, harness=HARNESS,
                 session_id=o.get("sessionId"), cwd=o.get("cwd"), model=model,
-                local_model=_is_local(model), kind=kt[0], text=kt[1],
+                local_model=is_local(model), kind=kt[0], text=kt[1],
                 source_file=path, record_key=str(b["id"]))
 
 
