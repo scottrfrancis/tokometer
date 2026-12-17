@@ -218,18 +218,158 @@ def test_a_second_harvest_adds_nothing_and_a_grown_stream_adds_only_its_new_call
     assert [r["request_id"] for r in _rows(tmp_tokometer)] == ["chatcmpl-a", "chatcmpl-b"]
 
 
+# ---- a Claude Code seat
+#
+# Events follow a remote Claude Code seat's stream-json on the factory's controller
+# (2026-12-15): an init event, then one `assistant` event per content block, each repeating
+# its message's id and usage, tool results as `user` events, and a closing `result` that
+# totals the run. Ids and counts are made up.
+
+CC_SESSION = "5c1f0e2a-0000-4000-8000-000000000002"
+
+
+def _cc_message(mid: str, blocks: list[dict], *, i: int, o: int, cr: int = 0, cw: int = 0,
+                model: str = "qwen3.6-35b-a3b-mtp",
+                ts: str = "2026-12-07T22:17:06.902Z") -> list[dict]:
+    """The `assistant` events of one model call: one per content block, same id and usage."""
+    usage = {"input_tokens": i, "output_tokens": o, "cache_read_input_tokens": cr}
+    if cw:
+        usage["cache_creation_input_tokens"] = cw
+    return [{"type": "assistant",
+             "message": {"id": mid, "type": "message", "role": "assistant", "content": [b],
+                         "model": model, "stop_reason": None, "stop_sequence": None,
+                         "usage": usage, "context_management": None},
+             "parent_tool_use_id": None, "session_id": CC_SESSION, "uuid": f"u-{mid}-{n}",
+             "timestamp": ts}
+            for n, b in enumerate(blocks)]
+
+
+def _cc_stream(*messages: list[dict]) -> list[dict]:
+    init = {"type": "system", "subtype": "init", "cwd": "/work", "session_id": CC_SESSION,
+            "model": "qwen3.6-35b-a3b-mtp", "tools": ["Bash", "Read", "Edit"],
+            "uuid": "u-init"}
+    result = {"type": "user", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok", "is_error": False}]},
+        "parent_tool_use_id": None, "session_id": CC_SESSION, "uuid": "u-result",
+        "timestamp": "2026-12-07T22:17:30.000Z"}
+    total = {"type": "result", "subtype": "success", "session_id": CC_SESSION,
+             "usage": {"input_tokens": 999, "output_tokens": 999,
+                       "cache_read_input_tokens": 999, "cache_creation_input_tokens": 0}}
+    return [init] + [e for m in messages for e in m] + [result, total]
+
+
+TEXT = {"type": "text", "text": "Reading the input."}
+TOOL = {"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"file_path": "/work/a"}}
+
+
+def test_a_remote_claude_code_seat_counts_each_message_once(records, tmp_tokometer):
+    """A message with a text block and a tool call arrives as two `assistant` events with the
+    same usage; it is one model call. The closing `result` totals the run and is not a call."""
+    path = _seat(records, "rig-c", _cc_stream(
+        _cc_message("msg_a", [TEXT, TOOL], i=4000, o=120, cr=1000),
+        _cc_message("msg_b", [TEXT], i=300, o=40, cr=5000, ts="2026-12-07T22:17:40.000Z")),
+        remote=REMOTE)
+
+    # The harvest's "calls read" count comes from this list, before the ledger's own dedupe.
+    assert len(agent_factory.read_stream(path, agent_factory._Names())[0]) == 2
+    assert agent_factory.harvest() == 2
+    rows = _rows(tmp_tokometer)
+    assert [r["request_id"] for r in rows] == ["msg_a", "msg_b"]
+    assert sum(r["total_tokens"] for r in rows) == 4000 + 120 + 1000 + 300 + 40 + 5000
+
+
+def test_a_claude_code_row_names_the_rig_the_server_and_the_machine(
+        records, tmp_tokometer, monkeypatch):
+    """A Claude Code seat calls the same model server as an omp or pi seat beside it, at the
+    endpoint the factory names `llama` (af_remote.rs, claude_env), and its stream names no
+    provider, so the row takes the server from the model map, then the `llama` alias."""
+    monkeypatch.setenv("TOKOMETER_AF_MACHINES", "lab=laptop")
+    path = _seat(records, "rig-c", _cc_stream(
+        _cc_message("msg_a", [TOOL], i=4000, o=120, cr=1000, cw=8)), remote=REMOTE)
+
+    agent_factory.harvest()
+
+    (row,) = _rows(tmp_tokometer)
+    assert {k: row[k] for k in (
+        "uid", "ts", "harness", "provider", "model", "session_id", "request_id",
+        "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens",
+        "reasoning_tokens", "cost_usd", "source", "confidence", "raw_ref", "cwd",
+        "account", "subscription", "org", "machine")} == {
+        "uid": f"agent-factory:{CC_SESSION}:msg_a",
+        "ts": "2026-12-07T22:17:06Z",
+        "harness": "agent-factory",
+        "provider": "llama.cpp",
+        "model": "qwen3.6-35b-a3b-mtp",
+        "session_id": CC_SESSION,
+        "request_id": "msg_a",
+        "input_tokens": 4000, "output_tokens": 120,
+        "cache_read_tokens": 1000, "cache_write_tokens": 8,
+        "reasoning_tokens": 0,
+        "cost_usd": 0.0,
+        "source": "remote-stream",
+        "confidence": "exact",
+        "raw_ref": f"{path}#msg_a",
+        "cwd": None,
+        "account": "rig-c",
+        "subscription": "self-hosted",
+        "org": "Local",
+        "machine": "laptop",
+    }
+
+
+def test_a_claude_code_seat_relayed_to_another_server_takes_the_model_map(
+        records, tmp_tokometer, monkeypatch):
+    monkeypatch.setenv("TOKOMETER_AF_MODEL_PROVIDERS", "workhorse=dev-ai")
+    _seat(records, "rig-c", _cc_stream(_cc_message("msg_a", [TEXT], i=1, o=1,
+                                                   model="workhorse")), remote=REMOTE)
+
+    agent_factory.harvest()
+
+    assert [r["provider"] for r in _rows(tmp_tokometer)] == ["dev-ai"]
+
+
+def test_claude_code_synthetic_messages_are_not_calls(records, tmp_tokometer):
+    """Claude Code writes its own error notices as `<synthetic>` messages with zero usage."""
+    _seat(records, "rig-c", _cc_stream(
+        _cc_message("msg_x", [TEXT], i=0, o=0, model="<synthetic>"),
+        _cc_message("msg_a", [TEXT], i=9, o=1)), remote=REMOTE)
+
+    agent_factory.harvest()
+
+    assert [r["request_id"] for r in _rows(tmp_tokometer)] == ["msg_a"]
+
+
+def test_streams_seen_before_claude_code_was_read_are_read_again(records, tmp_tokometer):
+    """An earlier harvest recorded each stream's mtime, Claude Code seats included, and would
+    skip them for good. A harvest by this reader reads every stream once more; rows are keyed,
+    so an omp stream read twice adds nothing."""
+    cc = _seat(records, "rig-c", _cc_stream(_cc_message("msg_a", [TEXT], i=9, o=1)),
+               remote=REMOTE)
+    omp = _seat(records, "rig-g", _stream(_call("chatcmpl-a", T0, i=10, o=1)), remote=REMOTE)
+    from lib import ledger
+    con = ledger.connect()
+    try:
+        ledger.insert_usage(con, agent_factory.read_stream(omp, agent_factory._Names())[0])
+    finally:
+        con.close()
+    ledger.save_state(agent_factory.STATE_KEY, {"file_mtime": {
+        str(cc): cc.stat().st_mtime, str(omp): omp.stat().st_mtime}})
+
+    assert agent_factory.harvest() == 1
+    assert agent_factory.harvest() == 0
+    assert sorted(r["request_id"] for r in _rows(tmp_tokometer)) == ["chatcmpl-a", "msg_a"]
+
+
 # ---- saying so
 
 def test_a_remote_stream_with_events_but_no_usage_it_can_read_is_named(
         records, tmp_tokometer, capsys):
-    """A remote Claude Code seat streams `assistant` events, which this collector does not
-    read yet: its calls must not vanish without a word."""
-    claude = [{"type": "system", "subtype": "init"},
-              {"type": "assistant", "message": {"id": "m1", "content": [],
-                                                "usage": {"input_tokens": 10,
-                                                          "output_tokens": 2}}},
-              {"type": "result", "subtype": "success"}]
-    path = _seat(records, "rig-g", claude, remote=REMOTE)
+    """A remote seat of a harness whose stream this collector does not know (here a Codex
+    exec stream) must not lose its calls without a word."""
+    codex = [{"type": "thread.started", "thread_id": "t1"},
+             {"type": "turn.started"},
+             {"type": "turn.completed", "usage": {"input_tokens": 10, "output_tokens": 2}}]
+    path = _seat(records, "rig-x", codex, remote=REMOTE)
 
     assert agent_factory.harvest() == 0
     assert str(path) in capsys.readouterr().err
@@ -238,6 +378,7 @@ def test_a_remote_stream_with_events_but_no_usage_it_can_read_is_named(
 @pytest.mark.parametrize("events", [
     [],                                             # the seat failed before the model was up
     _stream(_call("chatcmpl-a", T0, i=1, o=1)),     # an ordinary omp stream
+    _cc_stream(_cc_message("msg_a", [TEXT], i=1, o=1)),  # a Claude Code stream
 ])
 def test_an_empty_or_readable_stream_raises_no_warning(records, tmp_tokometer, capsys, events):
     path = _seat(records, "rig-g", events, remote=REMOTE)

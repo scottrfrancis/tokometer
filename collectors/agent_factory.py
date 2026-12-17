@@ -17,8 +17,18 @@ Usage comes from each message_end event whose message is the assistant's, with
 message.{provider, model, usage, timestamp, responseId} (omp and pi share this
 shape). usage = {input, output, cacheRead, cacheWrite, ...}, input excluding
 cacheRead, as in an omp transcript. turn_end and agent_end repeat the messages
-and are not read. A remote stream that has events but no usage this collector
-can read (a Claude Code seat, say) is named on stderr.
+and are not read.
+
+A Claude Code seat streams stream-json instead: one `assistant` event per content
+block, each repeating message.{id, model, usage} and the event's ISO timestamp,
+so a call is counted once per message id. usage = {input_tokens, output_tokens,
+cache_read_input_tokens, cache_creation_input_tokens}, input excluding cache
+reads. The closing `result` event totals the run and is not read. The stream
+names no provider: the seat calls the model server at the endpoint the factory
+names "llama" (af_remote.rs, claude_env), the one an omp or pi seat names.
+
+A remote stream that has events but no usage this collector can read is named on
+stderr.
 
 The row: harness agent-factory, account = the rig, self-hosted (org Local), and
 machine = the remote host, renamed by TOKOMETER_AF_MACHINES ("lab=laptop") to
@@ -30,10 +40,12 @@ names the server by model first, then TOKOMETER_PROVIDER_ALIASES
 
 Rows are keyed agent-factory:<session id>:<response id> and inserted once. A
 stream is read again only when its mtime changes, so a run still going is
-finished by the next harvest.
+finished by the next harvest, or when the state was written by an older reader
+(READER), which may have skipped calls this one counts.
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import sys
@@ -46,6 +58,11 @@ from collectors.omp import SELF_HOSTED  # noqa: E402
 HARNESS = "agent-factory"
 STATE_KEY = "agent_factory"
 SOURCE = "remote-stream"
+# The reader version kept in the state. A harvest by a newer reader reads every stream again.
+# 2: Claude Code seats are counted.
+READER = 2
+# The provider a Claude Code seat's calls go to: the factory's name for the model server.
+CLAUDE_CODE_ENDPOINT = "llama"
 
 
 def _pairs(env: str) -> dict[str, str]:
@@ -120,12 +137,47 @@ def _usage_row(msg: dict, session_id: str | None, path: Path, rig: str,
     }
 
 
+def _iso_ms(ts: object) -> int | None:
+    """Epoch ms of an ISO-8601 timestamp, None when it is not one."""
+    if not isinstance(ts, str):
+        return None
+    try:
+        t = dt.datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if t.tzinfo is None:
+        return None
+    return int(t.timestamp() * 1000)
+
+
+def _claude_code_message(event: dict) -> dict | None:
+    """A Claude Code `assistant` event's message in the omp shape _usage_row reads."""
+    msg = event.get("message") or {}
+    u = msg.get("usage") or {}
+    ts_ms = _iso_ms(event.get("timestamp"))
+    if not msg.get("id") or ts_ms is None:
+        return None
+    return {
+        "provider": CLAUDE_CODE_ENDPOINT,
+        "model": msg.get("model"),
+        "timestamp": ts_ms,
+        "responseId": msg["id"],
+        "usage": {
+            "input": u.get("input_tokens"),
+            "output": u.get("output_tokens"),
+            "cacheRead": u.get("cache_read_input_tokens"),
+            "cacheWrite": u.get("cache_creation_input_tokens"),
+        },
+    }
+
+
 def read_stream(path: Path, names: _Names) -> tuple[list[dict], int]:
     """(rows, events read) for one remote run's stream."""
     run = path.parent
     machine = names.machine(_remote_host(run))
     session_id = None
-    rows, events = [], 0
+    rows: dict[str, dict] = {}
+    events = 0
     with path.open(encoding="utf-8", errors="replace") as fh:
         for line in fh:
             try:
@@ -133,18 +185,26 @@ def read_stream(path: Path, names: _Names) -> tuple[list[dict], int]:
             except json.JSONDecodeError:
                 continue  # includes a line still being written
             events += 1
-            if o.get("type") == "session":
+            kind = o.get("type")
+            if kind == "session":
                 session_id = o.get("id") or session_id
                 continue
-            if o.get("type") != "message_end":
+            if kind == "message_end":
+                msg = o.get("message") or {}
+                if msg.get("role") != "assistant":
+                    continue
+                sid = session_id
+            elif kind == "assistant":
+                msg = _claude_code_message(o)
+                if msg is None:
+                    continue
+                sid = o.get("session_id") or session_id
+            else:
                 continue
-            msg = o.get("message") or {}
-            if msg.get("role") != "assistant":
-                continue
-            row = _usage_row(msg, session_id or run.parent.name, path, run.name, machine, names)
+            row = _usage_row(msg, sid or run.parent.name, path, run.name, machine, names)
             if row and not ledger.older_than_retention(row["ts"]):
-                rows.append(row)
-    return rows, events
+                rows[row["uid"]] = row  # a Claude Code message repeats once per content block
+    return list(rows.values()), events
 
 
 def harvest() -> int:
@@ -156,7 +216,7 @@ def harvest() -> int:
     root = Path(raw).expanduser()
     names = _Names()
     state = ledger.load_state(STATE_KEY)
-    seen = state.get("file_mtime", {})
+    seen = state.get("file_mtime", {}) if state.get("reader") == READER else {}
     new_seen = dict(seen)
 
     rows, remote = [], 0
@@ -182,7 +242,7 @@ def harvest() -> int:
         inserted = ledger.insert_usage(con, rows)
     finally:
         con.close()
-    ledger.save_state(STATE_KEY, {"file_mtime": new_seen})
+    ledger.save_state(STATE_KEY, {"reader": READER, "file_mtime": new_seen})
     print(f"[{STATE_KEY}] {remote} remote runs, {len(rows)} calls read, {inserted} new",
           file=sys.stderr)
     return inserted
